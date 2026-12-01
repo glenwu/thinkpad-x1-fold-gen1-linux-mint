@@ -6,6 +6,10 @@
 
 目标 SSD 已验证的安装状态包括 Mint 的 ext4 根分区、与模块匹配的内核及 initramfs、Secure Boot 的本机签名登记、桌面库依赖和 systemd 单元。安装器生成的 GRUB 配置包含 Mint 和 Windows Boot Manager，EFI 分区中的两个加载器都存在。中文环境、桌面语言包以及 LibreOffice、Firefox 和 Thunderbird 中文资源可从国内镜像补装。
 
+正式系统已从内置 NVMe 启动并登录 Xfce。Secure Boot 处于启用状态，两个 X1 Fold 服务成功完成。开机的离屏 EGL 探针和登录后的 X11 探针都读回绿色像素，GLX 在普通用户的桌面环境中报告 `Accelerated: yes`，Xorg 记录了 Intel LKF GT2 glamor 加速。本次 SSD 启动时 i915 加载进程正常退出。
+
+正式系统同时识别了 Wacom 手指、笔、橡皮、加速度计、键盘磁吸开关和内置蓝牙。电源接入时能从 `BAT1` 读到满电状态。取下键盘时磁吸开关为 0，桌面使用整个内屏。Wi-Fi 和简体中文会话也随首次开机生效。
+
 ## 首次登录
 
 ```sh
