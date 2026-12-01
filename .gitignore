@@ -1,0 +1,17 @@
+/build/
+/downloads/
+/.DS_Store
+**/.DS_Store
+**/._*
+**/__pycache__/
+*.ko
+*.deb
+*.der
+*.pem
+*.priv
+*.key
+*.pub
+*.log
+*.nmconnection
+authorized_keys
+known_hosts*

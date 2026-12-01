@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=X1 Fold screen rotation
+Name[zh_CN]=X1 Fold 横竖屏切换
+Exec=/usr/bin/python3 /usr/local/share/x1-fold/desktop/rotate-screen.py toggle
+Icon=object-rotate-right
+Terminal=false
+Categories=Settings;
+Actions=Calibrate;
+
+[Desktop Action Calibrate]
+Name=Calibrate orientation
+Name[zh_CN]=校准自动旋转
+Exec=/usr/bin/python3 /usr/local/share/x1-fold/desktop/auto-rotate.py --calibrate

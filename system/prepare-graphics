@@ -1,0 +1,57 @@
+#!/bin/bash
+set -euo pipefail
+dev=/sys/bus/pci/devices/0000:00:02.0
+module=/usr/local/lib/x1-fold/6.14.0-37-generic/i915.ko
+config=/usr/local/share/x1-fold
+runtime=/run/x1-fold-graphics
+mesa=/opt/x1-fold-gen1/mesa-25.0.7-local
+
+[[ $(uname -r) == 6.14.0-37-generic ]]
+[[ $(cat /sys/class/dmi/id/product_family) == 'ThinkPad X1 Fold Gen 1' ]]
+[[ $(cat "$dev"/{vendor,device,subsystem_vendor,subsystem_device} | paste -sd, -) == 0x8086,0x9840,0x17aa,0x22c6 ]]
+expected=$(modinfo -F srcversion "$module")
+ready() {
+    [[ $(cat /sys/module/i915/srcversion 2>/dev/null) == "$expected" &&
+       $(readlink -f "$dev/driver") == /sys/bus/pci/drivers/i915 &&
+       $(cat /sys/class/graphics/fb0/name 2>/dev/null) == i915drmfb &&
+       -c /dev/dri/renderD128 ]]
+}
+
+if ! ready; then
+    [[ ! -L "$dev/driver" ]]
+    if [[ -d /sys/module/i915 ]]; then
+        if compgen -G '/sys/bus/pci/drivers/i915/????:??:??.?' >/dev/null; then
+            echo 'Another display is using i915.' >&2
+            exit 1
+        fi
+        modprobe -r i915
+    fi
+    group=$(readlink -e "$dev/iommu_group")
+    members=("$group"/devices/*)
+    [[ ${#members[@]} == 1 && ${members[0]##*/} == 0000:00:02.0 ]]
+    if [[ $(cat "$group/type") != identity ]]; then
+        printf 'identity\n' > "$group/type"
+    fi
+    IFS=, read -ra deps <<< "$(modinfo -F depends "$module")"
+    for dep in "${deps[@]}"; do modprobe "$dep"; done
+    # A successful probe can leave the loading task inside shmem cleanup.
+    # Xorg can use the GPU as soon as the DRM node and framebuffer are ready.
+    systemctl start --no-block x1-fold-i915-load.service
+    for ((i=0; i<120; i++)); do
+        ready && break
+        if systemctl is-failed --quiet x1-fold-i915-load.service; then break; fi
+        sleep .25
+    done
+    ready || { echo 'The expected i915 framebuffer did not appear.' >&2; exit 1; }
+fi
+
+if systemctl is-active --quiet x1-fold-i915-load.service; then
+    systemctl set-property --runtime x1-fold-i915-load.service CPUQuota=1% CPUWeight=1 ||
+        ! systemctl is-active --quiet x1-fold-i915-load.service
+fi
+set -a
+. "$config/mesa.env"
+set +a
+EGL_PLATFORM=surfaceless timeout -k 3 25 "$mesa/bin/gl-probe"
+install -m644 "$config/xorg.conf" "$runtime/xorg.conf"
+install -m644 "$config/mesa.env" "$runtime/mesa.env"

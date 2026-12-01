@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=X1 Fold rotation and keyboard dock
+Name[zh_CN]=X1 Fold 自动旋转和磁吸半屏
+Exec=/usr/local/share/x1-fold/desktop/start-session
+OnlyShowIn=XFCE;
+Terminal=false

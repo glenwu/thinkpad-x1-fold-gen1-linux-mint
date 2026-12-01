@@ -1,0 +1,131 @@
+--- a/Makefile
++++ b/Makefile
+@@ -1,27 +1,3 @@
+-# SPDX-License-Identifier: GPL-2.0
+-#
+-# Makefile - Intel ISH HID drivers
+-# Copyright (c) 2014-2016, Intel Corporation.
+-#
+-#
+-obj-$(CONFIG_INTEL_ISH_HID) += intel-ishtp.o
+-intel-ishtp-objs := ishtp/init.o
+-intel-ishtp-objs += ishtp/hbm.o
+-intel-ishtp-objs += ishtp/client.o
+-intel-ishtp-objs += ishtp/bus.o
+-intel-ishtp-objs += ishtp/dma-if.o
+-intel-ishtp-objs += ishtp/client-buffers.o
+-intel-ishtp-objs += ishtp/loader.o
+-
+-obj-$(CONFIG_INTEL_ISH_HID) += intel-ish-ipc.o
+-intel-ish-ipc-objs := ipc/ipc.o
+-intel-ish-ipc-objs += ipc/pci-ish.o
+-
+-obj-$(CONFIG_INTEL_ISH_HID) += intel-ishtp-hid.o
+-intel-ishtp-hid-objs := ishtp-hid.o
+-intel-ishtp-hid-objs += ishtp-hid-client.o
+-
+-obj-$(CONFIG_INTEL_ISH_FIRMWARE_DOWNLOADER) += intel-ishtp-loader.o
+-intel-ishtp-loader-objs += ishtp-fw-loader.o
+-
+-ccflags-y += -I $(src)/ishtp
++obj-m := intel-ish-ipc.o
++intel-ish-ipc-y := ipc/ipc.o ipc/pci-ish.o
++ccflags-y += -I$(src)/ishtp
+--- a/ipc/pci-ish.c
++++ b/ipc/pci-ish.c
+@@ -45,31 +45,7 @@
+ };
+ 
+ static const struct pci_device_id ish_pci_tbl[] = {
+-	{PCI_VDEVICE(INTEL, PCI_DEVICE_ID_INTEL_ISH_CHV)},
+-	{PCI_VDEVICE(INTEL, PCI_DEVICE_ID_INTEL_ISH_BXT_Ax)},
+-	{PCI_VDEVICE(INTEL, PCI_DEVICE_ID_INTEL_ISH_BXT_Bx)},
+-	{PCI_VDEVICE(INTEL, PCI_DEVICE_ID_INTEL_ISH_APL_Ax)},
+-	{PCI_VDEVICE(INTEL, PCI_DEVICE_ID_INTEL_ISH_SPT_Ax)},
+-	{PCI_VDEVICE(INTEL, PCI_DEVICE_ID_INTEL_ISH_CNL_Ax)},
+-	{PCI_VDEVICE(INTEL, PCI_DEVICE_ID_INTEL_ISH_GLK_Ax)},
+-	{PCI_VDEVICE(INTEL, PCI_DEVICE_ID_INTEL_ISH_CNL_H)},
+-	{PCI_VDEVICE(INTEL, PCI_DEVICE_ID_INTEL_ISH_ICL_MOBILE)},
+-	{PCI_VDEVICE(INTEL, PCI_DEVICE_ID_INTEL_ISH_SPT_H)},
+-	{PCI_VDEVICE(INTEL, PCI_DEVICE_ID_INTEL_ISH_CML_LP)},
+-	{PCI_VDEVICE(INTEL, PCI_DEVICE_ID_INTEL_ISH_CMP_H)},
+-	{PCI_VDEVICE(INTEL, PCI_DEVICE_ID_INTEL_ISH_EHL_Ax)},
+-	{PCI_VDEVICE(INTEL, PCI_DEVICE_ID_INTEL_ISH_TGL_LP)},
+-	{PCI_VDEVICE(INTEL, PCI_DEVICE_ID_INTEL_ISH_TGL_H)},
+-	{PCI_VDEVICE(INTEL, PCI_DEVICE_ID_INTEL_ISH_ADL_S)},
+-	{PCI_VDEVICE(INTEL, PCI_DEVICE_ID_INTEL_ISH_ADL_P)},
+-	{PCI_VDEVICE(INTEL, PCI_DEVICE_ID_INTEL_ISH_ADL_N)},
+-	{PCI_VDEVICE(INTEL, PCI_DEVICE_ID_INTEL_ISH_RPL_S)},
+-	{PCI_VDEVICE(INTEL, PCI_DEVICE_ID_INTEL_ISH_MTL_P)},
+-	{PCI_VDEVICE(INTEL, PCI_DEVICE_ID_INTEL_ISH_ARL_H)},
+-	{PCI_VDEVICE(INTEL, PCI_DEVICE_ID_INTEL_ISH_ARL_S)},
+-	{PCI_VDEVICE(INTEL, PCI_DEVICE_ID_INTEL_ISH_LNL_M), .driver_data = ISHTP_DRIVER_DATA_LNL_M},
+-	{PCI_VDEVICE(INTEL, PCI_DEVICE_ID_INTEL_ISH_PTL_H), .driver_data = ISHTP_DRIVER_DATA_PTL},
+-	{PCI_VDEVICE(INTEL, PCI_DEVICE_ID_INTEL_ISH_PTL_P), .driver_data = ISHTP_DRIVER_DATA_PTL},
++	{ PCI_DEVICE_SUB(PCI_VENDOR_ID_INTEL, 0x98fc, 0x17aa, 0x22c6) },
+ 	{}
+ };
+ MODULE_DEVICE_TABLE(pci, ish_pci_tbl);
+--- a/ipc/ipc.c
++++ b/ipc/ipc.c
+@@ -658,6 +658,8 @@
+ 		return IRQ_NONE;
+ 
+ 	doorbell_val = ish_reg_read(dev, IPC_REG_ISH2HOST_DRBL);
++	if (dev->dev_state == ISHTP_DEV_INITIALIZING && dev->ipc_rx_cnt < 8)
++		dev_info(dev->devc, "X1-LKF initial received doorbell %08x\n", doorbell_val);
+ 	if (!IPC_IS_BUSY(doorbell_val))
+ 		return IRQ_HANDLED;
+ 
+@@ -849,14 +851,30 @@
+  *
+  * Return: 0 for success else error fault code
+  */
++static void fold_probe_state(struct ishtp_device *dev, const char *stage)
++{
++	dev_info(dev->devc,
++		 "X1-LKF %s fw=%08x host=%08x mask=%08x pending=%08x to_ish=%08x from_ish=%08x dma=%08x rx=%u\n",
++		 stage, ish_reg_read(dev, IPC_REG_ISH_HOST_FWSTS),
++		 ish_reg_read(dev, IPC_REG_HOST_COMM),
++		 ish_reg_read(dev, IPC_REG_PIMR_BXT),
++		 ish_reg_read(dev, IPC_REG_PISR_BXT),
++		 ish_reg_read(dev, IPC_REG_HOST2ISH_DRBL),
++		 ish_reg_read(dev, IPC_REG_ISH2HOST_DRBL),
++		 ish_reg_read(dev, IPC_REG_ISH_RMP2), dev->ipc_rx_cnt);
++}
++
+ int ish_hw_start(struct ishtp_device *dev)
+ {
++	fold_probe_state(dev, "before");
+ 	ish_set_host_rdy(dev);
+ 
+ 	set_host_ready(dev);
+ 
+ 	/* After that we can enable ISH DMA operation and wakeup ISHFW */
+ 	ish_wakeup(dev);
++
++	fold_probe_state(dev, "wake");
+ 
+ 	/* wait for FW-initiated reset flow */
+ 	if (!dev->recvd_hw_ready)
+@@ -864,6 +882,20 @@
+ 						 dev->recvd_hw_ready,
+ 						 10 * HZ);
+ 
++	fold_probe_state(dev, "completion");
++	/* LKF can already be running the sensor app on entry from UEFI. */
++	if (!dev->recvd_hw_ready && ishtp_fw_is_ready(dev) &&
++	    dev->dev_state == ISHTP_DEV_INITIALIZING && ish_is_input_ready(dev) &&
++	    !IPC_IS_BUSY(ish_reg_read(dev, IPC_REG_ISH2HOST_DRBL))) {
++		int ret;
++
++		dev_info(dev->devc, "X1-LKF requesting host IPC handshake\n");
++		ret = _ish_ipc_reset(dev);
++		flush_work(&fw_reset_work);
++		fold_probe_state(dev, "host handshake");
++		if (!ret && dev->dev_state == ISHTP_DEV_INITIALIZING)
++			ishtp_reset_compl_handler(dev);
++	}
+ 	if (!dev->recvd_hw_ready) {
+ 		dev_err(dev->devc,
+ 			"[ishtp-ish]: Timed out waiting for FW-initiated reset\n");

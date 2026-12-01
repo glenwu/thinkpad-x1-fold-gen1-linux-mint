@@ -1,0 +1,20 @@
+#!/bin/sh
+set -eu
+[ "$(cat /sys/class/dmi/id/product_family)" = 'ThinkPad X1 Fold Gen 1' ] || exit 0
+config=${XDG_CONFIG_HOME:-$HOME/.config}/x1-fold-rotation
+set_preference() {
+    if xfconf-query -c "$1" -p "$2" >/dev/null 2>&1; then
+        xfconf-query -c "$1" -p "$2" -s 1
+    else
+        xfconf-query -c "$1" -p "$2" -n -t int -s 1
+    fi
+}
+if [ ! -f "$config/desktop-configured" ]; then
+    mkdir -p "$config"
+    if set_preference xfce4-power-manager /xfce4-power-manager/show-panel-label &&
+       set_preference pointers /bluez-hog-device/Properties/libinput_Tapping_Enabled; then
+        touch "$config/desktop-configured"
+    fi
+fi
+[ -r /run/x1-fold-graphics/mesa.env ] || exit 0
+exec /usr/bin/python3 /usr/local/share/x1-fold/desktop/auto-rotate.py

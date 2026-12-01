@@ -1,0 +1,24 @@
+#!/bin/bash
+set -u
+printf 'Kernel %s\n' "$(uname -r)"
+cat /sys/class/dmi/id/product_family
+for unit in x1-fold-graphics x1-fold-board; do
+    printf '%s ' "$unit"
+    systemctl is-active "$unit"
+done
+for dev in /sys/bus/pci/devices/0000:00:{02.0,12.0} /sys/bus/platform/devices/LEN009E:00 /sys/bus/serial/devices/serial0-0; do
+    if [[ -L $dev/driver ]]; then printf '%s %s\n' "${dev##*/}" "$(basename "$(readlink "$dev/driver")")"; fi
+done
+for property in capacity status; do
+    if [[ -r /sys/class/power_supply/BAT1/$property ]]; then
+        printf 'BAT1 %s %s\n' "$property" "$(cat "/sys/class/power_supply/BAT1/$property")"
+    fi
+done
+if [[ -r /run/x1-fold-graphics/mesa.env && -n ${DISPLAY:-} ]]; then
+    set -a
+    . /run/x1-fold-graphics/mesa.env
+    set +a
+    EGL_PLATFORM=x11 timeout -k 2 15 /opt/x1-fold-gen1/mesa-25.0.7-local/bin/gl-probe
+    xrandr --current | awk '/^DSI-1 connected/ {print}'
+    xinput list --name-only | grep 'Wacom Intel Touch Host Controller'
+fi

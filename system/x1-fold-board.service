@@ -1,0 +1,13 @@
+[Unit]
+Description=Load X1 Fold touch, sensor, battery, keyboard dock and Bluetooth support
+After=systemd-modules-load.service systemd-udev-trigger.service
+ConditionKernelVersion=6.14.0-37-generic
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecCondition=/usr/bin/grep -Fxq "ThinkPad X1 Fold Gen 1" /sys/class/dmi/id/product_family
+ExecStart=/usr/sbin/modprobe -a x1_fold_eclite intel_ish_ipc ithc x1_fold_dock hci_uart
+
+[Install]
+WantedBy=multi-user.target

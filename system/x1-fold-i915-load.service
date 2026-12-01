@@ -1,0 +1,11 @@
+[Unit]
+Description=Load the signed X1 Fold Lakefield i915 module
+ConditionKernelVersion=6.14.0-37-generic
+ConditionKernelCommandLine=!x1fold.graphics=off
+ConditionKernelCommandLine=!nomodeset
+ConditionKernelCommandLine=!recovery
+
+[Service]
+Type=exec
+ExecStart=/usr/sbin/insmod /usr/local/lib/x1-fold/6.14.0-37-generic/i915.ko enable_guc=0 enable_psr=0 enable_fbc=0 enable_dc=0 disable_power_well=0 dmc_firmware_path=/dev/null
+TimeoutStopSec=5

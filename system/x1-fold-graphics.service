@@ -1,0 +1,15 @@
+[Unit]
+Description=Prepare the first-generation X1 Fold internal display
+After=systemd-udev-trigger.service local-fs.target
+Before=display-manager.service
+ConditionKernelVersion=6.14.0-37-generic
+ConditionKernelCommandLine=!x1fold.graphics=off
+ConditionKernelCommandLine=!nomodeset
+ConditionKernelCommandLine=!recovery
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+RuntimeDirectory=x1-fold-graphics
+ExecStart=/usr/local/libexec/x1-fold/prepare-graphics
+TimeoutStartSec=75

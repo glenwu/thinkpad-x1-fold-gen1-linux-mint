@@ -1,0 +1,5 @@
+# Xsession also starts graphical clients whose login environment was reset by PAM.
+if [ -r /run/x1-fold-graphics/mesa.env ]; then
+    . /run/x1-fold-graphics/mesa.env
+    export LD_LIBRARY_PATH LIBGL_DRIVERS_PATH GBM_BACKENDS_PATH MESA_LOADER_DRIVER_OVERRIDE
+fi

@@ -1,0 +1,2 @@
+# AC may have been registered before the ISHTP embedded controller was ready.
+ACTION=="add", SUBSYSTEM=="power_supply", KERNEL=="BAT1", TEST=="/sys/module/x1_fold_eclite", RUN+="/usr/bin/udevadm trigger --action=change --subsystem-match=power_supply --sysname-match=AC"

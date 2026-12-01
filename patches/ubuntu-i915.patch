@@ -1,0 +1,1210 @@
+--- linux-hwe-6.14-6.14.0.orig/drivers/gpu/drm/i915/display/intel_atomic_plane.c
++++ linux-hwe-6.14-6.14.0/drivers/gpu/drm/i915/display/intel_atomic_plane.c
+@@ -1130,7 +1130,7 @@
+ 	if (!obj)
+ 		return 0;
+ 
+-	ret = intel_plane_pin_fb(new_plane_state);
++	ret = intel_plane_pin_fb(new_plane_state, old_plane_state);
+ 	if (ret)
+ 		return ret;
+ 
+--- linux-hwe-6.14-6.14.0.orig/drivers/gpu/drm/i915/display/intel_bw.c
++++ linux-hwe-6.14-6.14.0/drivers/gpu/drm/i915/display/intel_bw.c
+@@ -244,6 +244,7 @@
+ 			qi->deinterleave = 4;
+ 			break;
+ 		case INTEL_DRAM_GDDR:
++		case INTEL_DRAM_GDDR_ECC:
+ 			qi->channel_width = 32;
+ 			break;
+ 		default:
+@@ -398,6 +399,12 @@
+ 	/* Other values not used by simplified algorithm */
+ };
+ 
++static const struct intel_sa_info xe2_hpd_ecc_sa_info = {
++	.derating = 45,
++	.deprogbwlimit = 53,
++	/* Other values not used by simplified algorithm */
++};
++
+ static int icl_get_bw_info(struct drm_i915_private *dev_priv, const struct intel_sa_info *sa)
+ {
+ 	struct intel_qgv_info qi = {};
+@@ -740,10 +747,15 @@
+ 
+ void intel_bw_init_hw(struct drm_i915_private *dev_priv)
+ {
++	const struct dram_info *dram_info = &dev_priv->dram_info;
++
+ 	if (!HAS_DISPLAY(dev_priv))
+ 		return;
+ 
+-	if (DISPLAY_VERx100(dev_priv) >= 1401 && IS_DGFX(dev_priv))
++	if (DISPLAY_VERx100(dev_priv) >= 1401 && IS_DGFX(dev_priv) &&
++		 dram_info->type == INTEL_DRAM_GDDR_ECC)
++		xe2_hpd_get_bw_info(dev_priv, &xe2_hpd_ecc_sa_info);
++	else if (DISPLAY_VERx100(dev_priv) >= 1401 && IS_DGFX(dev_priv))
+ 		xe2_hpd_get_bw_info(dev_priv, &xe2_hpd_sa_info);
+ 	else if (DISPLAY_VER(dev_priv) >= 14)
+ 		tgl_get_bw_info(dev_priv, &mtl_sa_info);
+--- linux-hwe-6.14-6.14.0.orig/drivers/gpu/drm/i915/display/intel_cursor.c
++++ linux-hwe-6.14-6.14.0/drivers/gpu/drm/i915/display/intel_cursor.c
+@@ -865,7 +865,7 @@
+ 	if (ret)
+ 		goto out_free;
+ 
+-	ret = intel_plane_pin_fb(new_plane_state);
++	ret = intel_plane_pin_fb(new_plane_state, old_plane_state);
+ 	if (ret)
+ 		goto out_free;
+ 
+--- linux-hwe-6.14-6.14.0.orig/drivers/gpu/drm/i915/display/intel_cx0_phy.c
++++ linux-hwe-6.14-6.14.0/drivers/gpu/drm/i915/display/intel_cx0_phy.c
+@@ -2740,9 +2740,9 @@
+ 
+ 	if (intel_crtc_has_type(crtc_state, INTEL_OUTPUT_HDMI) &&
+ 	    is_hdmi_frl(crtc_state->port_clock))
+-		val |= XELPDP_DDI_CLOCK_SELECT(XELPDP_DDI_CLOCK_SELECT_DIV18CLK);
++		val |= XELPDP_DDI_CLOCK_SELECT_PREP(display, XELPDP_DDI_CLOCK_SELECT_DIV18CLK);
+ 	else
+-		val |= XELPDP_DDI_CLOCK_SELECT(XELPDP_DDI_CLOCK_SELECT_MAXPCLK);
++		val |= XELPDP_DDI_CLOCK_SELECT_PREP(display, XELPDP_DDI_CLOCK_SELECT_MAXPCLK);
+ 
+ 	/* TODO: HDMI FRL */
+ 	/* DP2.0 10G and 20G rates enable MPLLA*/
+@@ -2753,7 +2753,7 @@
+ 
+ 	intel_de_rmw(display, XELPDP_PORT_CLOCK_CTL(display, encoder->port),
+ 		     XELPDP_LANE1_PHY_CLOCK_SELECT | XELPDP_FORWARD_CLOCK_UNGATE |
+-		     XELPDP_DDI_CLOCK_SELECT_MASK | XELPDP_SSC_ENABLE_PLLA |
++		     XELPDP_DDI_CLOCK_SELECT_MASK(display) | XELPDP_SSC_ENABLE_PLLA |
+ 		     XELPDP_SSC_ENABLE_PLLB, val);
+ }
+ 
+@@ -3068,10 +3068,7 @@
+ 
+ 	val = intel_de_read(display, XELPDP_PORT_CLOCK_CTL(display, encoder->port));
+ 
+-	if (DISPLAY_VER(display) >= 30)
+-		clock = REG_FIELD_GET(XE3_DDI_CLOCK_SELECT_MASK, val);
+-	else
+-		clock = REG_FIELD_GET(XELPDP_DDI_CLOCK_SELECT_MASK, val);
++	clock = XELPDP_DDI_CLOCK_SELECT_GET(display, val);
+ 
+ 	drm_WARN_ON(display->drm, !(val & XELPDP_FORWARD_CLOCK_UNGATE));
+ 	drm_WARN_ON(display->drm, !(val & XELPDP_TBT_CLOCK_REQUEST));
+@@ -3139,13 +3136,9 @@
+ 	 * clock muxes, gating and SSC
+ 	 */
+ 
+-	if (DISPLAY_VER(display) >= 30) {
+-		mask = XE3_DDI_CLOCK_SELECT_MASK;
+-		val |= XE3_DDI_CLOCK_SELECT(intel_mtl_tbt_clock_select(display, crtc_state->port_clock));
+-	} else {
+-		mask = XELPDP_DDI_CLOCK_SELECT_MASK;
+-		val |= XELPDP_DDI_CLOCK_SELECT(intel_mtl_tbt_clock_select(display, crtc_state->port_clock));
+-	}
++	mask = XELPDP_DDI_CLOCK_SELECT_MASK(display);
++	val |= XELPDP_DDI_CLOCK_SELECT_PREP(display,
++					    intel_mtl_tbt_clock_select(display, crtc_state->port_clock));
+ 
+ 	mask |= XELPDP_FORWARD_CLOCK_UNGATE;
+ 	val |= XELPDP_FORWARD_CLOCK_UNGATE;
+@@ -3259,7 +3252,7 @@
+ 
+ 	/* 7. Program PORT_CLOCK_CTL register to disable and gate clocks. */
+ 	intel_de_rmw(display, XELPDP_PORT_CLOCK_CTL(display, encoder->port),
+-		     XELPDP_DDI_CLOCK_SELECT_MASK, 0);
++		     XELPDP_DDI_CLOCK_SELECT_MASK(display), 0);
+ 	intel_de_rmw(display, XELPDP_PORT_CLOCK_CTL(display, encoder->port),
+ 		     XELPDP_FORWARD_CLOCK_UNGATE, 0);
+ 
+@@ -3298,7 +3291,7 @@
+ 	 * 5. Program PORT CLOCK CTRL register to disable and gate clocks
+ 	 */
+ 	intel_de_rmw(display, XELPDP_PORT_CLOCK_CTL(display, encoder->port),
+-		     XELPDP_DDI_CLOCK_SELECT_MASK |
++		     XELPDP_DDI_CLOCK_SELECT_MASK(display) |
+ 		     XELPDP_FORWARD_CLOCK_UNGATE, 0);
+ 
+ 	/* 6. Program DDI_CLK_VALFREQ to 0. */
+@@ -3327,7 +3320,7 @@
+ 	 * handling is done via the standard shared DPLL framework.
+ 	 */
+ 	val = intel_de_read(display, XELPDP_PORT_CLOCK_CTL(display, encoder->port));
+-	clock = REG_FIELD_GET(XELPDP_DDI_CLOCK_SELECT_MASK, val);
++	clock = XELPDP_DDI_CLOCK_SELECT_GET(display, val);
+ 
+ 	if (clock == XELPDP_DDI_CLOCK_SELECT_MAXPCLK ||
+ 	    clock == XELPDP_DDI_CLOCK_SELECT_DIV18CLK)
+--- linux-hwe-6.14-6.14.0.orig/drivers/gpu/drm/i915/display/intel_cx0_phy_regs.h
++++ linux-hwe-6.14-6.14.0/drivers/gpu/drm/i915/display/intel_cx0_phy_regs.h
+@@ -191,10 +191,17 @@
+ 
+ #define   XELPDP_TBT_CLOCK_REQUEST			REG_BIT(19)
+ #define   XELPDP_TBT_CLOCK_ACK				REG_BIT(18)
+-#define   XELPDP_DDI_CLOCK_SELECT_MASK			REG_GENMASK(15, 12)
+-#define   XE3_DDI_CLOCK_SELECT_MASK			REG_GENMASK(16, 12)
+-#define   XELPDP_DDI_CLOCK_SELECT(val)			REG_FIELD_PREP(XELPDP_DDI_CLOCK_SELECT_MASK, val)
+-#define   XE3_DDI_CLOCK_SELECT(val)			REG_FIELD_PREP(XE3_DDI_CLOCK_SELECT_MASK, val)
++#define   _XELPDP_DDI_CLOCK_SELECT_MASK			REG_GENMASK(15, 12)
++#define   _XE3_DDI_CLOCK_SELECT_MASK			REG_GENMASK(16, 12)
++#define   XELPDP_DDI_CLOCK_SELECT_MASK(display)		(DISPLAY_VER(display) >= 30 ? \
++							 _XE3_DDI_CLOCK_SELECT_MASK : _XELPDP_DDI_CLOCK_SELECT_MASK)
++#define   XELPDP_DDI_CLOCK_SELECT_PREP(display, val)	(DISPLAY_VER(display) >= 30 ? \
++							 REG_FIELD_PREP(_XE3_DDI_CLOCK_SELECT_MASK, (val)) : \
++							 REG_FIELD_PREP(_XELPDP_DDI_CLOCK_SELECT_MASK, (val)))
++#define   XELPDP_DDI_CLOCK_SELECT_GET(display, val)	(DISPLAY_VER(display) >= 30 ? \
++							 REG_FIELD_GET(_XE3_DDI_CLOCK_SELECT_MASK, (val)) : \
++							 REG_FIELD_GET(_XELPDP_DDI_CLOCK_SELECT_MASK, (val)))
++
+ #define   XELPDP_DDI_CLOCK_SELECT_NONE			0x0
+ #define   XELPDP_DDI_CLOCK_SELECT_MAXPCLK		0x8
+ #define   XELPDP_DDI_CLOCK_SELECT_DIV18CLK		0x9
+--- linux-hwe-6.14-6.14.0.orig/drivers/gpu/drm/i915/display/intel_display.c
++++ linux-hwe-6.14-6.14.0/drivers/gpu/drm/i915/display/intel_display.c
+@@ -1109,7 +1109,9 @@
+ 		old_crtc_state->vrr.vmin != new_crtc_state->vrr.vmin ||
+ 		old_crtc_state->vrr.vmax != new_crtc_state->vrr.vmax ||
+ 		old_crtc_state->vrr.guardband != new_crtc_state->vrr.guardband ||
+-		old_crtc_state->vrr.pipeline_full != new_crtc_state->vrr.pipeline_full;
++		old_crtc_state->vrr.pipeline_full != new_crtc_state->vrr.pipeline_full ||
++		old_crtc_state->vrr.vsync_start != new_crtc_state->vrr.vsync_start ||
++		old_crtc_state->vrr.vsync_end != new_crtc_state->vrr.vsync_end;
+ }
+ 
+ static bool cmrr_params_changed(const struct intel_crtc_state *old_crtc_state,
+--- linux-hwe-6.14-6.14.0.orig/drivers/gpu/drm/i915/display/intel_display_device.h
++++ linux-hwe-6.14-6.14.0/drivers/gpu/drm/i915/display/intel_display_device.h
+@@ -159,6 +159,7 @@
+ #define HAS_DPT(__display)		(DISPLAY_VER(__display) >= 13)
+ #define HAS_DSB(__display)		(DISPLAY_INFO(__display)->has_dsb)
+ #define HAS_DSC(__display)		(DISPLAY_RUNTIME_INFO(__display)->has_dsc)
++#define HAS_DSC_3ENGINES(__display)	(DISPLAY_VERx100(__display) == 1401 && HAS_DSC(__display))
+ #define HAS_DSC_MST(__display)		(DISPLAY_VER(__display) >= 12 && HAS_DSC(__display))
+ #define HAS_FBC(__display)		(DISPLAY_RUNTIME_INFO(__display)->fbc_mask != 0)
+ #define HAS_FPGA_DBG_UNCLAIMED(__display)	(DISPLAY_INFO(__display)->has_fpga_dbg)
+--- linux-hwe-6.14-6.14.0.orig/drivers/gpu/drm/i915/display/intel_display_driver.c
++++ linux-hwe-6.14-6.14.0/drivers/gpu/drm/i915/display/intel_display_driver.c
+@@ -241,31 +241,45 @@
+ 	intel_dmc_init(display);
+ 
+ 	display->wq.modeset = alloc_ordered_workqueue("i915_modeset", 0);
++	if (!display->wq.modeset) {
++		ret = -ENOMEM;
++		goto cleanup_vga_client_pw_domain_dmc;
++	}
++
+ 	display->wq.flip = alloc_workqueue("i915_flip", WQ_HIGHPRI |
+ 						WQ_UNBOUND, WQ_UNBOUND_MAX_ACTIVE);
++	if (!display->wq.flip) {
++		ret = -ENOMEM;
++		goto cleanup_wq_modeset;
++	}
++
+ 	display->wq.cleanup = alloc_workqueue("i915_cleanup", WQ_HIGHPRI, 0);
++	if (!display->wq.cleanup) {
++		ret = -ENOMEM;
++		goto cleanup_wq_flip;
++	}
+ 
+ 	intel_mode_config_init(display);
+ 
+ 	ret = intel_cdclk_init(display);
+ 	if (ret)
+-		goto cleanup_vga_client_pw_domain_dmc;
++		goto cleanup_wq_cleanup;
+ 
+ 	ret = intel_color_init(display);
+ 	if (ret)
+-		goto cleanup_vga_client_pw_domain_dmc;
++		goto cleanup_wq_cleanup;
+ 
+ 	ret = intel_dbuf_init(i915);
+ 	if (ret)
+-		goto cleanup_vga_client_pw_domain_dmc;
++		goto cleanup_wq_cleanup;
+ 
+ 	ret = intel_bw_init(i915);
+ 	if (ret)
+-		goto cleanup_vga_client_pw_domain_dmc;
++		goto cleanup_wq_cleanup;
+ 
+ 	ret = intel_pmdemand_init(display);
+ 	if (ret)
+-		goto cleanup_vga_client_pw_domain_dmc;
++		goto cleanup_wq_cleanup;
+ 
+ 	intel_init_quirks(display);
+ 
+@@ -273,6 +287,12 @@
+ 
+ 	return 0;
+ 
++cleanup_wq_cleanup:
++	destroy_workqueue(display->wq.cleanup);
++cleanup_wq_flip:
++	destroy_workqueue(display->wq.flip);
++cleanup_wq_modeset:
++	destroy_workqueue(display->wq.modeset);
+ cleanup_vga_client_pw_domain_dmc:
+ 	intel_dmc_fini(display);
+ 	intel_power_domains_driver_remove(display);
+--- linux-hwe-6.14-6.14.0.orig/drivers/gpu/drm/i915/display/intel_display_types.h
++++ linux-hwe-6.14-6.14.0/drivers/gpu/drm/i915/display/intel_display_types.h
+@@ -412,6 +412,7 @@
+ 		union {
+ 			struct {
+ 				struct drm_edp_backlight_info info;
++				bool luminance_control_support;
+ 			} vesa;
+ 			struct {
+ 				bool sdr_uses_aux;
+--- linux-hwe-6.14-6.14.0.orig/drivers/gpu/drm/i915/display/intel_dp.c
++++ linux-hwe-6.14-6.14.0/drivers/gpu/drm/i915/display/intel_dp.c
+@@ -172,10 +172,28 @@
+ 
+ static int max_dprx_rate(struct intel_dp *intel_dp)
+ {
++	struct intel_display *display = to_intel_display(intel_dp);
++	struct intel_encoder *encoder = &dp_to_dig_port(intel_dp)->base;
++	int max_rate;
++
+ 	if (intel_dp_tunnel_bw_alloc_is_enabled(intel_dp))
+-		return drm_dp_tunnel_max_dprx_rate(intel_dp->tunnel);
++		max_rate = drm_dp_tunnel_max_dprx_rate(intel_dp->tunnel);
++	else
++		max_rate = drm_dp_bw_code_to_link_rate(intel_dp->dpcd[DP_MAX_LINK_RATE]);
++
++	/*
++	 * Some broken eDP sinks illegally declare support for
++	 * HBR3 without TPS4, and are unable to produce a stable
++	 * output. Reject HBR3 when TPS4 is not available.
++	 */
++	if (max_rate >= 810000 && !drm_dp_tps4_supported(intel_dp->dpcd)) {
++		drm_dbg_kms(display->drm,
++			    "[ENCODER:%d:%s] Rejecting HBR3 due to missing TPS4 support\n",
++			    encoder->base.base.id, encoder->base.name);
++		max_rate = 540000;
++	}
+ 
+-	return drm_dp_bw_code_to_link_rate(intel_dp->dpcd[DP_MAX_LINK_RATE]);
++	return max_rate;
+ }
+ 
+ static int max_dprx_lane_count(struct intel_dp *intel_dp)
+@@ -1032,10 +1050,11 @@
+ 		u8 test_slice_count = valid_dsc_slicecount[i] * num_joined_pipes;
+ 
+ 		/*
+-		 * 3 DSC Slices per pipe need 3 DSC engines,
+-		 * which is supported only with Ultrajoiner.
++		 * 3 DSC Slices per pipe need 3 DSC engines, which is supported only
++		 * with Ultrajoiner only for some platforms.
+ 		 */
+-		if (valid_dsc_slicecount[i] == 3 && num_joined_pipes != 4)
++		if (valid_dsc_slicecount[i] == 3 &&
++		    (!HAS_DSC_3ENGINES(display) || num_joined_pipes != 4))
+ 			continue;
+ 
+ 		if (test_slice_count >
+@@ -1585,6 +1604,12 @@
+ void intel_dp_compute_rate(struct intel_dp *intel_dp, int port_clock,
+ 			   u8 *link_bw, u8 *rate_select)
+ {
++	struct intel_display *display = to_intel_display(intel_dp);
++
++	/* FIXME g4x can't generate an exact 2.7GHz with the 96MHz non-SSC refclk */
++	if (display->platform.g4x && port_clock == 268800)
++		port_clock = 270000;
++
+ 	/* eDP 1.4 rate select method. */
+ 	if (intel_dp->use_rate_select) {
+ 		*link_bw = 0;
+@@ -2508,6 +2533,7 @@
+ 
+ bool
+ intel_dp_compute_config_limits(struct intel_dp *intel_dp,
++			       struct intel_connector *connector,
+ 			       struct intel_crtc_state *crtc_state,
+ 			       bool respect_downstream_limits,
+ 			       bool dsc,
+@@ -2564,7 +2590,7 @@
+ 	intel_dp_test_compute_config(intel_dp, crtc_state, limits);
+ 
+ 	return intel_dp_compute_config_link_bpp_limits(intel_dp,
+-						       intel_dp->attached_connector,
++						       connector,
+ 						       crtc_state,
+ 						       dsc,
+ 						       limits);
+@@ -2625,7 +2651,7 @@
+ 	joiner_needs_dsc = intel_dp_joiner_needs_dsc(display, num_joined_pipes);
+ 
+ 	dsc_needed = joiner_needs_dsc || intel_dp->force_dsc_en ||
+-		     !intel_dp_compute_config_limits(intel_dp, pipe_config,
++		     !intel_dp_compute_config_limits(intel_dp, connector, pipe_config,
+ 						     respect_downstream_limits,
+ 						     false,
+ 						     &limits);
+@@ -2659,7 +2685,7 @@
+ 			    str_yes_no(ret), str_yes_no(joiner_needs_dsc),
+ 			    str_yes_no(intel_dp->force_dsc_en));
+ 
+-		if (!intel_dp_compute_config_limits(intel_dp, pipe_config,
++		if (!intel_dp_compute_config_limits(intel_dp, connector, pipe_config,
+ 						    respect_downstream_limits,
+ 						    true,
+ 						    &limits))
+@@ -4188,6 +4214,9 @@
+ static void
+ intel_edp_set_sink_rates(struct intel_dp *intel_dp)
+ {
++	struct intel_display *display = to_intel_display(intel_dp);
++	struct intel_encoder *encoder = &dp_to_dig_port(intel_dp)->base;
++
+ 	intel_dp->num_sink_rates = 0;
+ 
+ 	if (intel_dp->edp_dpcd[0] >= DP_EDP_14) {
+@@ -4198,10 +4227,7 @@
+ 				 sink_rates, sizeof(sink_rates));
+ 
+ 		for (i = 0; i < ARRAY_SIZE(sink_rates); i++) {
+-			int val = le16_to_cpu(sink_rates[i]);
+-
+-			if (val == 0)
+-				break;
++			int rate;
+ 
+ 			/* Value read multiplied by 200kHz gives the per-lane
+ 			 * link rate in kHz. The source rates are, however,
+@@ -4209,7 +4235,24 @@
+ 			 * back to symbols is
+ 			 * (val * 200kHz)*(8/10 ch. encoding)*(1/8 bit to Byte)
+ 			 */
+-			intel_dp->sink_rates[i] = (val * 200) / 10;
++			rate = le16_to_cpu(sink_rates[i]) * 200 / 10;
++
++			if (rate == 0)
++				break;
++
++			/*
++			 * Some broken eDP sinks illegally declare support for
++			 * HBR3 without TPS4, and are unable to produce a stable
++			 * output. Reject HBR3 when TPS4 is not available.
++			 */
++			if (rate >= 810000 && !drm_dp_tps4_supported(intel_dp->dpcd)) {
++				drm_dbg_kms(display->drm,
++					    "[ENCODER:%d:%s] Rejecting HBR3 due to missing TPS4 support\n",
++					    encoder->base.base.id, encoder->base.name);
++				break;
++			}
++
++			intel_dp->sink_rates[i] = rate;
+ 		}
+ 		intel_dp->num_sink_rates = i;
+ 	}
+@@ -4438,6 +4481,23 @@
+ static bool
+ intel_dp_get_sink_irq_esi(struct intel_dp *intel_dp, u8 *esi)
+ {
++	struct intel_display *display = to_intel_display(intel_dp);
++
++	/*
++	 * Display WA for HSD #13013007775: mtl/arl/lnl
++	 * Read the sink count and link service IRQ registers in separate
++	 * transactions to prevent disconnecting the sink on a TBT link
++	 * inadvertently.
++	 */
++	if (IS_DISPLAY_VER(display, 14, 20) && !display->platform.battlemage) {
++		if (drm_dp_dpcd_read(&intel_dp->aux, DP_SINK_COUNT_ESI, esi, 3) != 3)
++			return false;
++
++		/* DP_SINK_COUNT_ESI + 3 == DP_LINK_SERVICE_IRQ_VECTOR_ESI0 */
++		return drm_dp_dpcd_readb(&intel_dp->aux, DP_LINK_SERVICE_IRQ_VECTOR_ESI0,
++					 &esi[3]) == 1;
++	}
++
+ 	return drm_dp_dpcd_read(&intel_dp->aux, DP_SINK_COUNT_ESI, esi, 4) == 4;
+ }
+ 
+--- linux-hwe-6.14-6.14.0.orig/drivers/gpu/drm/i915/display/intel_dp.h
++++ linux-hwe-6.14-6.14.0/drivers/gpu/drm/i915/display/intel_dp.h
+@@ -195,6 +195,7 @@
+ int intel_dp_output_bpp(enum intel_output_format output_format, int bpp);
+ 
+ bool intel_dp_compute_config_limits(struct intel_dp *intel_dp,
++				    struct intel_connector *connector,
+ 				    struct intel_crtc_state *crtc_state,
+ 				    bool respect_downstream_limits,
+ 				    bool dsc,
+--- linux-hwe-6.14-6.14.0.orig/drivers/gpu/drm/i915/display/intel_dp_aux_backlight.c
++++ linux-hwe-6.14-6.14.0/drivers/gpu/drm/i915/display/intel_dp_aux_backlight.c
+@@ -451,9 +451,54 @@
+ /* VESA backlight callbacks */
+ static u32 intel_dp_aux_vesa_get_backlight(struct intel_connector *connector, enum pipe unused)
+ {
++	struct intel_dp *intel_dp = enc_to_intel_dp(connector->encoder);
++	struct intel_panel *panel = &connector->panel;
++	u8 buf[3];
++	u32 val = 0;
++	int ret;
++
++	if (panel->backlight.edp.vesa.luminance_control_support) {
++		ret = drm_dp_dpcd_read(&intel_dp->aux, DP_EDP_PANEL_TARGET_LUMINANCE_VALUE, buf,
++				       sizeof(buf));
++		if (ret < 0) {
++			drm_err(intel_dp->aux.drm_dev,
++				"[CONNECTOR:%d:%s] Failed to read Luminance from DPCD\n",
++				connector->base.base.id, connector->base.name);
++			return 0;
++		}
++
++		val |= buf[0] | buf[1] << 8 | buf[2] << 16;
++		return val / 1000;
++	}
++
+ 	return connector->panel.backlight.level;
+ }
+ 
++static int
++intel_dp_aux_vesa_set_luminance(struct intel_connector *connector, u32 level)
++{
++	struct intel_dp *intel_dp = enc_to_intel_dp(connector->encoder);
++	u8 buf[3];
++	int ret;
++
++	level = level * 1000;
++	level &= 0xffffff;
++	buf[0] = (level & 0x0000ff);
++	buf[1] = (level & 0x00ff00) >> 8;
++	buf[2] = (level & 0xff0000) >> 16;
++
++	ret = drm_dp_dpcd_write(&intel_dp->aux, DP_EDP_PANEL_TARGET_LUMINANCE_VALUE,
++				buf, sizeof(buf));
++	if (ret != sizeof(buf)) {
++		drm_err(intel_dp->aux.drm_dev,
++			"%s: Failed to set VESA Aux Luminance: %d\n",
++			intel_dp->aux.name, ret);
++		return -EINVAL;
++	} else {
++		return 0;
++	}
++}
++
+ static void
+ intel_dp_aux_vesa_set_backlight(const struct drm_connector_state *conn_state, u32 level)
+ {
+@@ -461,6 +506,11 @@
+ 	struct intel_panel *panel = &connector->panel;
+ 	struct intel_dp *intel_dp = enc_to_intel_dp(connector->encoder);
+ 
++	if (panel->backlight.edp.vesa.luminance_control_support) {
++		if (!intel_dp_aux_vesa_set_luminance(connector, level))
++			return;
++	}
++
+ 	if (!panel->backlight.edp.vesa.info.aux_set) {
+ 		const u32 pwm_level = intel_backlight_level_to_pwm(connector, level);
+ 
+@@ -477,6 +527,18 @@
+ 	struct intel_connector *connector = to_intel_connector(conn_state->connector);
+ 	struct intel_panel *panel = &connector->panel;
+ 	struct intel_dp *intel_dp = enc_to_intel_dp(connector->encoder);
++	int ret;
++
++	if (panel->backlight.edp.vesa.luminance_control_support) {
++		ret = drm_dp_dpcd_writeb(&intel_dp->aux, DP_EDP_BACKLIGHT_MODE_SET_REGISTER,
++					 DP_EDP_PANEL_LUMINANCE_CONTROL_ENABLE);
++
++		if (ret == 1)
++			return;
++
++		if (!intel_dp_aux_vesa_set_luminance(connector, level))
++			return;
++	}
+ 
+ 	if (!panel->backlight.edp.vesa.info.aux_enable) {
+ 		u32 pwm_level;
+@@ -500,6 +562,9 @@
+ 	struct intel_panel *panel = &connector->panel;
+ 	struct intel_dp *intel_dp = enc_to_intel_dp(connector->encoder);
+ 
++	if (panel->backlight.edp.vesa.luminance_control_support)
++		return;
++
+ 	drm_edp_backlight_disable(&intel_dp->aux, &panel->backlight.edp.vesa.info);
+ 
+ 	if (!panel->backlight.edp.vesa.info.aux_enable)
+@@ -510,56 +575,75 @@
+ static int intel_dp_aux_vesa_setup_backlight(struct intel_connector *connector, enum pipe pipe)
+ {
+ 	struct intel_display *display = to_intel_display(connector);
++	struct drm_luminance_range_info *luminance_range =
++		&connector->base.display_info.luminance_range;
+ 	struct intel_dp *intel_dp = intel_attached_dp(connector);
+ 	struct intel_panel *panel = &connector->panel;
+ 	u16 current_level;
+ 	u8 current_mode;
+ 	int ret;
+ 
+-	ret = drm_edp_backlight_init(&intel_dp->aux, &panel->backlight.edp.vesa.info,
+-				     panel->vbt.backlight.pwm_freq_hz, intel_dp->edp_dpcd,
+-				     &current_level, &current_mode);
+-	if (ret < 0)
+-		return ret;
+-
+-	drm_dbg_kms(display->drm,
+-		    "[CONNECTOR:%d:%s] AUX VESA backlight enable is controlled through %s\n",
+-		    connector->base.base.id, connector->base.name,
+-		    dpcd_vs_pwm_str(panel->backlight.edp.vesa.info.aux_enable));
+-	drm_dbg_kms(display->drm,
+-		    "[CONNECTOR:%d:%s] AUX VESA backlight level is controlled through %s\n",
+-		    connector->base.base.id, connector->base.name,
+-		    dpcd_vs_pwm_str(panel->backlight.edp.vesa.info.aux_set));
+-
+-	if (!panel->backlight.edp.vesa.info.aux_set || !panel->backlight.edp.vesa.info.aux_enable) {
+-		ret = panel->backlight.pwm_funcs->setup(connector, pipe);
+-		if (ret < 0) {
+-			drm_err(display->drm,
+-				"[CONNECTOR:%d:%s] Failed to setup PWM backlight controls for eDP backlight: %d\n",
+-				connector->base.base.id, connector->base.name, ret);
+-			return ret;
+-		}
+-	}
+-
+-	if (panel->backlight.edp.vesa.info.aux_set) {
+-		panel->backlight.max = panel->backlight.edp.vesa.info.max;
+-		panel->backlight.min = 0;
+-		if (current_mode == DP_EDP_BACKLIGHT_CONTROL_MODE_DPCD) {
+-			panel->backlight.level = current_level;
+-			panel->backlight.enabled = panel->backlight.level != 0;
++	if (panel->backlight.edp.vesa.luminance_control_support) {
++		if (luminance_range->max_luminance) {
++			panel->backlight.max = luminance_range->max_luminance;
++			panel->backlight.min = luminance_range->min_luminance;
+ 		} else {
+-			panel->backlight.level = panel->backlight.max;
+-			panel->backlight.enabled = false;
++			panel->backlight.max = 512;
++			panel->backlight.min = 0;
+ 		}
++		panel->backlight.level = intel_dp_aux_vesa_get_backlight(connector, 0);
++		panel->backlight.enabled = panel->backlight.level != 0;
++		drm_dbg_kms(display->drm,
++			    "[CONNECTOR:%d:%s] AUX VESA Nits backlight level is controlled through DPCD\n",
++			    connector->base.base.id, connector->base.name);
+ 	} else {
+-		panel->backlight.max = panel->backlight.pwm_level_max;
+-		panel->backlight.min = panel->backlight.pwm_level_min;
+-		if (current_mode == DP_EDP_BACKLIGHT_CONTROL_MODE_PWM) {
+-			panel->backlight.level = panel->backlight.pwm_funcs->get(connector, pipe);
+-			panel->backlight.enabled = panel->backlight.pwm_enabled;
++		ret = drm_edp_backlight_init(&intel_dp->aux, &panel->backlight.edp.vesa.info,
++					     panel->vbt.backlight.pwm_freq_hz, intel_dp->edp_dpcd,
++					     &current_level, &current_mode);
++		if (ret < 0)
++			return ret;
++
++		drm_dbg_kms(display->drm,
++			    "[CONNECTOR:%d:%s] AUX VESA backlight enable is controlled through %s\n",
++			    connector->base.base.id, connector->base.name,
++			    dpcd_vs_pwm_str(panel->backlight.edp.vesa.info.aux_enable));
++		drm_dbg_kms(display->drm,
++			    "[CONNECTOR:%d:%s] AUX VESA backlight level is controlled through %s\n",
++			    connector->base.base.id, connector->base.name,
++			    dpcd_vs_pwm_str(panel->backlight.edp.vesa.info.aux_set));
++
++		if (!panel->backlight.edp.vesa.info.aux_set ||
++		    !panel->backlight.edp.vesa.info.aux_enable) {
++			ret = panel->backlight.pwm_funcs->setup(connector, pipe);
++			if (ret < 0) {
++				drm_err(display->drm,
++					"[CONNECTOR:%d:%s] Failed to setup PWM backlight controls for eDP backlight: %d\n",
++					connector->base.base.id, connector->base.name, ret);
++				return ret;
++			}
++		}
++
++		if (panel->backlight.edp.vesa.info.aux_set) {
++			panel->backlight.max = panel->backlight.edp.vesa.info.max;
++			panel->backlight.min = 0;
++			if (current_mode == DP_EDP_BACKLIGHT_CONTROL_MODE_DPCD) {
++				panel->backlight.level = current_level;
++				panel->backlight.enabled = panel->backlight.level != 0;
++			} else {
++				panel->backlight.level = panel->backlight.max;
++				panel->backlight.enabled = false;
++			}
+ 		} else {
+-			panel->backlight.level = panel->backlight.max;
+-			panel->backlight.enabled = false;
++			panel->backlight.max = panel->backlight.pwm_level_max;
++			panel->backlight.min = panel->backlight.pwm_level_min;
++			if (current_mode == DP_EDP_BACKLIGHT_CONTROL_MODE_PWM) {
++				panel->backlight.level =
++					panel->backlight.pwm_funcs->get(connector, pipe);
++				panel->backlight.enabled = panel->backlight.pwm_enabled;
++			} else {
++				panel->backlight.level = panel->backlight.max;
++				panel->backlight.enabled = false;
++			}
+ 		}
+ 	}
+ 
+@@ -575,6 +659,15 @@
+ {
+ 	struct intel_display *display = to_intel_display(connector);
+ 	struct intel_dp *intel_dp = intel_attached_dp(connector);
++	struct intel_panel *panel = &connector->panel;
++
++	if ((intel_dp->edp_dpcd[3] & DP_EDP_PANEL_LUMINANCE_CONTROL_CAPABLE)) {
++		drm_dbg_kms(display->drm,
++			    "[CONNECTOR:%d:%s] AUX Luminance Based Backlight Control Supported!\n",
++			    connector->base.base.id, connector->base.name);
++		panel->backlight.edp.vesa.luminance_control_support = true;
++		return true;
++	}
+ 
+ 	if (drm_edp_backlight_supported(intel_dp->edp_dpcd)) {
+ 		drm_dbg_kms(display->drm,
+@@ -604,6 +697,7 @@
+ int intel_dp_aux_init_backlight_funcs(struct intel_connector *connector)
+ {
+ 	struct intel_display *display = to_intel_display(connector);
++	struct intel_dp *intel_dp = intel_attached_dp(connector);
+ 	struct drm_device *dev = connector->base.dev;
+ 	struct intel_panel *panel = &connector->panel;
+ 	bool try_intel_interface = false, try_vesa_interface = false;
+@@ -640,6 +734,10 @@
+ 		break;
+ 	}
+ 
++	/* For eDP 1.5 and above we are supposed to use VESA interface for brightness control */
++	if (intel_dp->edp_dpcd[0] >= DP_EDP_15)
++		try_vesa_interface = true;
++
+ 	/*
+ 	 * Since Intel has their own backlight control interface, the majority of machines out there
+ 	 * using DPCD backlight controls with Intel GPUs will be using this interface as opposed to
+@@ -653,7 +751,8 @@
+ 	 * backlight interface at all. This means that the only sensible way for us to detect both
+ 	 * interfaces is to probe for Intel's first, and VESA's second.
+ 	 */
+-	if (try_intel_interface && intel_dp_aux_supports_hdr_backlight(connector)) {
++	if (try_intel_interface && intel_dp_aux_supports_hdr_backlight(connector) &&
++	    intel_dp->edp_dpcd[0] <= DP_EDP_14b) {
+ 		drm_dbg_kms(dev, "[CONNECTOR:%d:%s] Using Intel proprietary eDP backlight controls\n",
+ 			    connector->base.base.id, connector->base.name);
+ 		panel->backlight.funcs = &intel_dp_hdr_bl_funcs;
+--- linux-hwe-6.14-6.14.0.orig/drivers/gpu/drm/i915/display/intel_dp_mst.c
++++ linux-hwe-6.14-6.14.0/drivers/gpu/drm/i915/display/intel_dp_mst.c
+@@ -221,6 +221,7 @@
+ 		to_intel_connector(conn_state->connector);
+ 	const struct drm_display_mode *adjusted_mode =
+ 		&crtc_state->hw.adjusted_mode;
++	bool is_mst = intel_crtc_has_type(crtc_state, INTEL_OUTPUT_DP_MST);
+ 	fixed20_12 pbn_div;
+ 	int bpp, slots = -EINVAL;
+ 	int dsc_slice_count = 0;
+@@ -271,7 +272,7 @@
+ 					 link_bpp_x16,
+ 					 &crtc_state->dp_m_n);
+ 
+-		if (intel_dp->is_mst) {
++		if (is_mst) {
+ 			int remote_bw_overhead;
+ 			int remote_tu;
+ 			fixed20_12 pbn;
+@@ -580,12 +581,13 @@
+ 
+ static bool
+ mst_stream_compute_config_limits(struct intel_dp *intel_dp,
+-				 const struct intel_connector *connector,
++				 struct intel_connector *connector,
+ 				 struct intel_crtc_state *crtc_state,
+ 				 bool dsc,
+ 				 struct link_config_limits *limits)
+ {
+-	if (!intel_dp_compute_config_limits(intel_dp, crtc_state, false, dsc,
++	if (!intel_dp_compute_config_limits(intel_dp, connector,
++					    crtc_state, false, dsc,
+ 					    limits))
+ 		return false;
+ 
+--- linux-hwe-6.14-6.14.0.orig/drivers/gpu/drm/i915/display/intel_fb_pin.c
++++ linux-hwe-6.14-6.14.0/drivers/gpu/drm/i915/display/intel_fb_pin.c
+@@ -252,7 +252,8 @@
+ 	return plane->min_alignment(plane, fb, 0);
+ }
+ 
+-int intel_plane_pin_fb(struct intel_plane_state *plane_state)
++int intel_plane_pin_fb(struct intel_plane_state *plane_state,
++		       const struct intel_plane_state *old_plane_state)
+ {
+ 	struct intel_plane *plane = to_intel_plane(plane_state->uapi.plane);
+ 	const struct intel_framebuffer *fb =
+--- linux-hwe-6.14-6.14.0.orig/drivers/gpu/drm/i915/display/intel_fb_pin.h
++++ linux-hwe-6.14-6.14.0/drivers/gpu/drm/i915/display/intel_fb_pin.h
+@@ -23,7 +23,8 @@
+ 
+ void intel_fb_unpin_vma(struct i915_vma *vma, unsigned long flags);
+ 
+-int intel_plane_pin_fb(struct intel_plane_state *plane_state);
++int intel_plane_pin_fb(struct intel_plane_state *new_plane_state,
++		       const struct intel_plane_state *old_plane_state);
+ void intel_plane_unpin_fb(struct intel_plane_state *old_plane_state);
+ 
+ #endif
+--- linux-hwe-6.14-6.14.0.orig/drivers/gpu/drm/i915/display/intel_fbdev.c
++++ linux-hwe-6.14-6.14.0/drivers/gpu/drm/i915/display/intel_fbdev.c
+@@ -695,3 +695,8 @@
+ 
+ 	return to_intel_framebuffer(fbdev->helper.fb);
+ }
++
++struct i915_vma *intel_fbdev_vma_pointer(struct intel_fbdev *fbdev)
++{
++	return fbdev ? fbdev->vma : NULL;
++}
+--- linux-hwe-6.14-6.14.0.orig/drivers/gpu/drm/i915/display/intel_fbdev.h
++++ linux-hwe-6.14-6.14.0/drivers/gpu/drm/i915/display/intel_fbdev.h
+@@ -17,6 +17,8 @@
+ void intel_fbdev_setup(struct drm_i915_private *dev_priv);
+ void intel_fbdev_set_suspend(struct drm_device *dev, int state, bool synchronous);
+ struct intel_framebuffer *intel_fbdev_framebuffer(struct intel_fbdev *fbdev);
++struct i915_vma *intel_fbdev_vma_pointer(struct intel_fbdev *fbdev);
++
+ #else
+ static inline void intel_fbdev_setup(struct drm_i915_private *dev_priv)
+ {
+@@ -30,6 +32,12 @@
+ {
+ 	return NULL;
+ }
++
++static inline struct i915_vma *intel_fbdev_vma_pointer(struct intel_fbdev *fbdev)
++{
++	return NULL;
++}
++
+ #endif
+ 
+ #endif /* __INTEL_FBDEV_H__ */
+--- linux-hwe-6.14-6.14.0.orig/drivers/gpu/drm/i915/display/intel_lpe_audio.c
++++ linux-hwe-6.14-6.14.0/drivers/gpu/drm/i915/display/intel_lpe_audio.c
+@@ -177,6 +177,14 @@
+ 				handle_simple_irq,
+ 				"hdmi_lpe_audio_irq_handler");
+ 
++	static const struct pci_device_id irq_quirk_ids[] = {
++		/* Dell Wyse 3040 */
++		{PCI_DEVICE_SUB(PCI_VENDOR_ID_INTEL, 0x22b0, 0x1028, 0x07c1)},
++		{}
++	};
++
++	if (pci_dev_present(irq_quirk_ids))
++		return 0;
+ 	return irq_set_chip_data(irq, dev_priv);
+ }
+ 
+--- linux-hwe-6.14-6.14.0.orig/drivers/gpu/drm/i915/display/intel_psr_regs.h
++++ linux-hwe-6.14-6.14.0/drivers/gpu/drm/i915/display/intel_psr_regs.h
+@@ -315,8 +315,8 @@
+ #define  PORT_ALPM_LFPS_CTL_LFPS_HALF_CYCLE_DURATION_MASK	REG_GENMASK(20, 16)
+ #define  PORT_ALPM_LFPS_CTL_LFPS_HALF_CYCLE_DURATION(val)	REG_FIELD_PREP(PORT_ALPM_LFPS_CTL_LFPS_HALF_CYCLE_DURATION_MASK, val)
+ #define  PORT_ALPM_LFPS_CTL_FIRST_LFPS_HALF_CYCLE_DURATION_MASK	REG_GENMASK(12, 8)
+-#define  PORT_ALPM_LFPS_CTL_FIRST_LFPS_HALF_CYCLE_DURATION(val)	REG_FIELD_PREP(PORT_ALPM_LFPS_CTL_LFPS_HALF_CYCLE_DURATION_MASK, val)
++#define  PORT_ALPM_LFPS_CTL_FIRST_LFPS_HALF_CYCLE_DURATION(val)	REG_FIELD_PREP(PORT_ALPM_LFPS_CTL_FIRST_LFPS_HALF_CYCLE_DURATION_MASK, val)
+ #define  PORT_ALPM_LFPS_CTL_LAST_LFPS_HALF_CYCLE_DURATION_MASK	REG_GENMASK(4, 0)
+-#define  PORT_ALPM_LFPS_CTL_LAST_LFPS_HALF_CYCLE_DURATION(val)	REG_FIELD_PREP(PORT_ALPM_LFPS_CTL_LFPS_HALF_CYCLE_DURATION_MASK, val)
++#define  PORT_ALPM_LFPS_CTL_LAST_LFPS_HALF_CYCLE_DURATION(val)	REG_FIELD_PREP(PORT_ALPM_LFPS_CTL_LAST_LFPS_HALF_CYCLE_DURATION_MASK, val)
+ 
+ #endif /* __INTEL_PSR_REGS_H__ */
+--- linux-hwe-6.14-6.14.0.orig/drivers/gpu/drm/i915/display/intel_vblank.c
++++ linux-hwe-6.14-6.14.0/drivers/gpu/drm/i915/display/intel_vblank.c
+@@ -222,7 +222,9 @@
+ 	 * However if queried just before the start of vblank we'll get an
+ 	 * answer that's slightly in the future.
+ 	 */
+-	if (DISPLAY_VER(display) == 2)
++	if (DISPLAY_VER(display) >= 20 || display->platform.battlemage)
++		return 1;
++	else if (DISPLAY_VER(display) == 2)
+ 		return -1;
+ 	else if (HAS_DDI(display) && intel_crtc_has_type(crtc_state, INTEL_OUTPUT_HDMI))
+ 		return 2;
+--- linux-hwe-6.14-6.14.0.orig/drivers/gpu/drm/i915/display/vlv_dsi.c
++++ linux-hwe-6.14-6.14.0/drivers/gpu/drm/i915/display/vlv_dsi.c
+@@ -1060,7 +1060,7 @@
+ 				              BXT_MIPI_TRANS_VACTIVE(port));
+ 	adjusted_mode->crtc_vtotal =
+ 				intel_de_read(display,
+-				              BXT_MIPI_TRANS_VTOTAL(port));
++				              BXT_MIPI_TRANS_VTOTAL(port)) + 1;
+ 
+ 	hactive = adjusted_mode->crtc_hdisplay;
+ 	hfp = intel_de_read(display, MIPI_HFP_COUNT(display, port));
+@@ -1265,7 +1265,7 @@
+ 			intel_de_write(display, BXT_MIPI_TRANS_VACTIVE(port),
+ 				       adjusted_mode->crtc_vdisplay);
+ 			intel_de_write(display, BXT_MIPI_TRANS_VTOTAL(port),
+-				       adjusted_mode->crtc_vtotal);
++				       adjusted_mode->crtc_vtotal - 1);
+ 		}
+ 
+ 		intel_de_write(display, MIPI_HACTIVE_AREA_COUNT(display, port),
+--- linux-hwe-6.14-6.14.0.orig/drivers/gpu/drm/i915/gt/intel_gsc.c
++++ linux-hwe-6.14-6.14.0/drivers/gpu/drm/i915/gt/intel_gsc.c
+@@ -284,7 +284,7 @@
+ 	if (gt->gsc.intf[intf_id].irq < 0)
+ 		return;
+ 
+-	ret = generic_handle_irq(gt->gsc.intf[intf_id].irq);
++	ret = generic_handle_irq_safe(gt->gsc.intf[intf_id].irq);
+ 	if (ret)
+ 		gt_err_ratelimited(gt, "error handling GSC irq: %d\n", ret);
+ }
+--- linux-hwe-6.14-6.14.0.orig/drivers/gpu/drm/i915/gt/intel_rc6.c
++++ linux-hwe-6.14-6.14.0/drivers/gpu/drm/i915/gt/intel_rc6.c
+@@ -117,21 +117,10 @@
+ 			GEN6_RC_CTL_RC6_ENABLE |
+ 			GEN6_RC_CTL_EI_MODE(1);
+ 
+-	/*
+-	 * BSpec 52698 - Render powergating must be off.
+-	 * FIXME BSpec is outdated, disabling powergating for MTL is just
+-	 * temporary wa and should be removed after fixing real cause
+-	 * of forcewake timeouts.
+-	 */
+-	if (IS_GFX_GT_IP_RANGE(gt, IP_VER(12, 70), IP_VER(12, 74)))
+-		pg_enable =
+-			GEN9_MEDIA_PG_ENABLE |
+-			GEN11_MEDIA_SAMPLER_PG_ENABLE;
+-	else
+-		pg_enable =
+-			GEN9_RENDER_PG_ENABLE |
+-			GEN9_MEDIA_PG_ENABLE |
+-			GEN11_MEDIA_SAMPLER_PG_ENABLE;
++	pg_enable =
++		GEN9_RENDER_PG_ENABLE |
++		GEN9_MEDIA_PG_ENABLE |
++		GEN11_MEDIA_SAMPLER_PG_ENABLE;
+ 
+ 	if (GRAPHICS_VER(gt->i915) >= 12 && !IS_DG1(gt->i915)) {
+ 		for (i = 0; i < I915_MAX_VCS; i++)
+--- linux-hwe-6.14-6.14.0.orig/drivers/gpu/drm/i915/gt/intel_ring_submission.c
++++ linux-hwe-6.14-6.14.0/drivers/gpu/drm/i915/gt/intel_ring_submission.c
+@@ -604,7 +604,6 @@
+ 	/* One ringbuffer to rule them all */
+ 	GEM_BUG_ON(!engine->legacy.ring);
+ 	ce->ring = engine->legacy.ring;
+-	ce->timeline = intel_timeline_get(engine->legacy.timeline);
+ 
+ 	GEM_BUG_ON(ce->state);
+ 	if (engine->context_size) {
+@@ -617,6 +616,8 @@
+ 		ce->state = vma;
+ 	}
+ 
++	ce->timeline = intel_timeline_get(engine->legacy.timeline);
++
+ 	return 0;
+ }
+ 
+--- linux-hwe-6.14-6.14.0.orig/drivers/gpu/drm/i915/gt/uc/intel_guc_submission.c
++++ linux-hwe-6.14-6.14.0/drivers/gpu/drm/i915/gt/uc/intel_guc_submission.c
+@@ -633,7 +633,7 @@
+ 		atomic_inc(&guc->outstanding_submission_g2h);
+ 
+ 	ret = intel_guc_send_busy_loop(guc, action, len, g2h_len_dw, loop);
+-	if (ret)
++	if (ret && g2h_len_dw)
+ 		atomic_dec(&guc->outstanding_submission_g2h);
+ 
+ 	return ret;
+@@ -3446,18 +3446,29 @@
+ 	 * GuC is active, lets destroy this context, but at this point we can still be racing
+ 	 * with suspend, so we undo everything if the H2G fails in deregister_context so
+ 	 * that GuC reset will find this context during clean up.
++	 *
++	 * There is a race condition where the reset code could have altered
++	 * this context's state and done a wakeref put before we try to
++	 * deregister it here. So check if the context is still set to be
++	 * destroyed before undoing earlier changes, to avoid two wakeref puts
++	 * on the same context.
+ 	 */
+ 	ret = deregister_context(ce, ce->guc_id.id);
+ 	if (ret) {
++		bool pending_destroyed;
+ 		spin_lock_irqsave(&ce->guc_state.lock, flags);
+-		set_context_registered(ce);
+-		clr_context_destroyed(ce);
++		pending_destroyed = context_destroyed(ce);
++		if (pending_destroyed) {
++			set_context_registered(ce);
++			clr_context_destroyed(ce);
++		}
+ 		spin_unlock_irqrestore(&ce->guc_state.lock, flags);
+ 		/*
+ 		 * As gt-pm is awake at function entry, intel_wakeref_put_async merely decrements
+ 		 * the wakeref immediately but per function spec usage call this after unlock.
+ 		 */
+-		intel_wakeref_put_async(&gt->wakeref);
++		if (pending_destroyed)
++			intel_wakeref_put_async(&gt->wakeref);
+ 	}
+ 
+ 	return ret;
+--- linux-hwe-6.14-6.14.0.orig/drivers/gpu/drm/i915/gt/uc/intel_huc.c
++++ linux-hwe-6.14-6.14.0/drivers/gpu/drm/i915/gt/uc/intel_huc.c
+@@ -317,6 +317,11 @@
+ 	}
+ }
+ 
++void intel_huc_fini_late(struct intel_huc *huc)
++{
++	delayed_huc_load_fini(huc);
++}
++
+ #define HUC_LOAD_MODE_STRING(x) (x ? "GSC" : "legacy")
+ static int check_huc_loading_mode(struct intel_huc *huc)
+ {
+@@ -414,12 +419,6 @@
+ 
+ void intel_huc_fini(struct intel_huc *huc)
+ {
+-	/*
+-	 * the fence is initialized in init_early, so we need to clean it up
+-	 * even if HuC loading is off.
+-	 */
+-	delayed_huc_load_fini(huc);
+-
+ 	if (huc->heci_pkt)
+ 		i915_vma_unpin_and_release(&huc->heci_pkt, 0);
+ 
+--- linux-hwe-6.14-6.14.0.orig/drivers/gpu/drm/i915/gt/uc/intel_huc.h
++++ linux-hwe-6.14-6.14.0/drivers/gpu/drm/i915/gt/uc/intel_huc.h
+@@ -55,6 +55,7 @@
+ 
+ int intel_huc_sanitize(struct intel_huc *huc);
+ void intel_huc_init_early(struct intel_huc *huc);
++void intel_huc_fini_late(struct intel_huc *huc);
+ int intel_huc_init(struct intel_huc *huc);
+ void intel_huc_fini(struct intel_huc *huc);
+ int intel_huc_auth(struct intel_huc *huc, enum intel_huc_authentication_type type);
+--- linux-hwe-6.14-6.14.0.orig/drivers/gpu/drm/i915/gt/uc/intel_uc.c
++++ linux-hwe-6.14-6.14.0/drivers/gpu/drm/i915/gt/uc/intel_uc.c
+@@ -136,6 +136,7 @@
+ 
+ void intel_uc_driver_late_release(struct intel_uc *uc)
+ {
++	intel_huc_fini_late(&uc->huc);
+ }
+ 
+ /**
+--- linux-hwe-6.14-6.14.0.orig/drivers/gpu/drm/i915/gvt/opregion.c
++++ linux-hwe-6.14-6.14.0/drivers/gpu/drm/i915/gvt/opregion.c
+@@ -222,7 +222,6 @@
+ 	u8 *buf;
+ 	struct opregion_header *header;
+ 	struct vbt v;
+-	const char opregion_signature[16] = OPREGION_SIGNATURE;
+ 
+ 	gvt_dbg_core("init vgpu%d opregion\n", vgpu->id);
+ 	vgpu_opregion(vgpu)->va = (void *)__get_free_pages(GFP_KERNEL |
+@@ -236,8 +235,10 @@
+ 	/* emulated opregion with VBT mailbox only */
+ 	buf = (u8 *)vgpu_opregion(vgpu)->va;
+ 	header = (struct opregion_header *)buf;
+-	memcpy(header->signature, opregion_signature,
+-	       sizeof(opregion_signature));
++
++	static_assert(sizeof(header->signature) == sizeof(OPREGION_SIGNATURE) - 1);
++	memcpy(header->signature, OPREGION_SIGNATURE, sizeof(header->signature));
++
+ 	header->size = 0x8;
+ 	header->opregion_ver = 0x02000000;
+ 	header->mboxes = MBOX_VBT;
+--- linux-hwe-6.14-6.14.0.orig/drivers/gpu/drm/i915/i915_drv.h
++++ linux-hwe-6.14-6.14.0/drivers/gpu/drm/i915/i915_drv.h
+@@ -306,6 +306,7 @@
+ 			INTEL_DRAM_DDR5,
+ 			INTEL_DRAM_LPDDR5,
+ 			INTEL_DRAM_GDDR,
++			INTEL_DRAM_GDDR_ECC,
+ 		} type;
+ 		u8 num_qgv_points;
+ 		u8 num_psf_gv_points;
+--- linux-hwe-6.14-6.14.0.orig/drivers/gpu/drm/i915/i915_pmu.c
++++ linux-hwe-6.14-6.14.0/drivers/gpu/drm/i915/i915_pmu.c
+@@ -111,11 +111,11 @@
+ 		return other_bit(config);
+ }
+ 
+-static u32 config_mask(const u64 config)
++static __always_inline u32 config_mask(const u64 config)
+ {
+ 	unsigned int bit = config_bit(config);
+ 
+-	if (__builtin_constant_p(config))
++	if (__builtin_constant_p(bit))
+ 		BUILD_BUG_ON(bit >
+ 			     BITS_PER_TYPE(typeof_member(struct i915_pmu,
+ 							 enable)) - 1);
+@@ -124,7 +124,7 @@
+ 			     BITS_PER_TYPE(typeof_member(struct i915_pmu,
+ 							 enable)) - 1);
+ 
+-	return BIT(config_bit(config));
++	return BIT(bit);
+ }
+ 
+ static bool is_engine_event(struct perf_event *event)
+--- linux-hwe-6.14-6.14.0.orig/drivers/gpu/drm/i915/pxp/intel_pxp_gsccs.h
++++ linux-hwe-6.14-6.14.0/drivers/gpu/drm/i915/pxp/intel_pxp_gsccs.h
+@@ -23,6 +23,7 @@
+ 
+ int intel_pxp_gsccs_create_session(struct intel_pxp *pxp, int arb_session_id);
+ void intel_pxp_gsccs_end_arb_fw_session(struct intel_pxp *pxp, u32 arb_session_id);
++bool intel_pxp_gsccs_is_ready_for_sessions(struct intel_pxp *pxp);
+ 
+ #else
+ static inline void intel_pxp_gsccs_fini(struct intel_pxp *pxp)
+@@ -34,8 +35,11 @@
+ 	return 0;
+ }
+ 
+-#endif
++static inline bool intel_pxp_gsccs_is_ready_for_sessions(struct intel_pxp *pxp)
++{
++	return false;
++}
+ 
+-bool intel_pxp_gsccs_is_ready_for_sessions(struct intel_pxp *pxp);
++#endif
+ 
+ #endif /*__INTEL_PXP_GSCCS_H__ */
+--- linux-hwe-6.14-6.14.0.orig/drivers/gpu/drm/i915/selftests/i915_request.c
++++ linux-hwe-6.14-6.14.0/drivers/gpu/drm/i915/selftests/i915_request.c
+@@ -73,8 +73,8 @@
+ 	/* Basic preliminary test to create a request and let it loose! */
+ 
+ 	request = mock_request(rcs0(i915)->kernel_context, HZ / 10);
+-	if (!request)
+-		return -ENOMEM;
++	if (IS_ERR(request))
++		return PTR_ERR(request);
+ 
+ 	i915_request_add(request);
+ 
+@@ -91,8 +91,8 @@
+ 	/* Submit a request, then wait upon it */
+ 
+ 	request = mock_request(rcs0(i915)->kernel_context, T);
+-	if (!request)
+-		return -ENOMEM;
++	if (IS_ERR(request))
++		return PTR_ERR(request);
+ 
+ 	i915_request_get(request);
+ 
+@@ -160,8 +160,8 @@
+ 	/* Submit a request, treat it as a fence and wait upon it */
+ 
+ 	request = mock_request(rcs0(i915)->kernel_context, T);
+-	if (!request)
+-		return -ENOMEM;
++	if (IS_ERR(request))
++		return PTR_ERR(request);
+ 
+ 	if (dma_fence_wait_timeout(&request->fence, false, T) != -ETIME) {
+ 		pr_err("fence wait success before submit (expected timeout)!\n");
+@@ -219,8 +219,8 @@
+ 	GEM_BUG_ON(IS_ERR(ce));
+ 	request = mock_request(ce, 2 * HZ);
+ 	intel_context_put(ce);
+-	if (!request) {
+-		err = -ENOMEM;
++	if (IS_ERR(request)) {
++		err = PTR_ERR(request);
+ 		goto err_context_0;
+ 	}
+ 
+@@ -237,8 +237,8 @@
+ 	GEM_BUG_ON(IS_ERR(ce));
+ 	vip = mock_request(ce, 0);
+ 	intel_context_put(ce);
+-	if (!vip) {
+-		err = -ENOMEM;
++	if (IS_ERR(vip)) {
++		err = PTR_ERR(vip);
+ 		goto err_context_1;
+ 	}
+ 
+--- linux-hwe-6.14-6.14.0.orig/drivers/gpu/drm/i915/selftests/i915_selftest.c
++++ linux-hwe-6.14-6.14.0/drivers/gpu/drm/i915/selftests/i915_selftest.c
+@@ -23,7 +23,9 @@
+ 
+ #include <linux/random.h>
+ 
++#include "gt/intel_gt.h"
+ #include "gt/intel_gt_pm.h"
++#include "gt/intel_gt_regs.h"
+ #include "gt/uc/intel_gsc_fw.h"
+ 
+ #include "i915_driver.h"
+@@ -253,11 +255,27 @@
+ int i915_live_selftests(struct pci_dev *pdev)
+ {
+ 	struct drm_i915_private *i915 = pdev_to_i915(pdev);
++	struct intel_uncore *uncore = &i915->uncore;
+ 	int err;
++	u32 pg_enable;
++	intel_wakeref_t wakeref;
+ 
+ 	if (!i915_selftest.live)
+ 		return 0;
+ 
++	/*
++	 * FIXME Disable render powergating, this is temporary wa and should be removed
++	 * after fixing real cause of forcewake timeouts.
++	 */
++	with_intel_runtime_pm(uncore->rpm, wakeref) {
++		if (IS_GFX_GT_IP_RANGE(to_gt(i915), IP_VER(12, 00), IP_VER(12, 74))) {
++			pg_enable = intel_uncore_read(uncore, GEN9_PG_ENABLE);
++			if (pg_enable & GEN9_RENDER_PG_ENABLE)
++				intel_uncore_write_fw(uncore, GEN9_PG_ENABLE,
++						      pg_enable & ~GEN9_RENDER_PG_ENABLE);
++		}
++	}
++
+ 	__wait_gsc_proxy_completed(i915);
+ 	__wait_gsc_huc_load_completed(i915);
+ 
+--- linux-hwe-6.14-6.14.0.orig/drivers/gpu/drm/i915/selftests/mock_request.c
++++ linux-hwe-6.14-6.14.0/drivers/gpu/drm/i915/selftests/mock_request.c
+@@ -35,7 +35,7 @@
+ 	/* NB the i915->requests slab cache is enlarged to fit mock_request */
+ 	request = intel_context_create_request(ce);
+ 	if (IS_ERR(request))
+-		return NULL;
++		return request;
+ 
+ 	request->mock.delay = delay;
+ 	return request;
+--- linux-hwe-6.14-6.14.0.orig/drivers/gpu/drm/i915/soc/intel_dram.c
++++ linux-hwe-6.14-6.14.0/drivers/gpu/drm/i915/soc/intel_dram.c
+@@ -687,6 +687,10 @@
+ 		drm_WARN_ON(&i915->drm, !IS_DGFX(i915));
+ 		dram_info->type = INTEL_DRAM_GDDR;
+ 		break;
++	case 9:
++		drm_WARN_ON(&i915->drm, !IS_DGFX(i915));
++		dram_info->type = INTEL_DRAM_GDDR_ECC;
++		break;
+ 	default:
+ 		MISSING_CASE(val);
+ 		return -EINVAL;
