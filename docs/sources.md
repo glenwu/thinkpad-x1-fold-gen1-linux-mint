@@ -7,6 +7,7 @@
 | Mesa | Mesa 25.0.7 的 Iris PCI 设备表加上 Lakefield GT2，并按 ICL GT2 拓扑运行。公开构建从开始就使用固定的 `/opt` 前缀。GLX、EGL 和 LLVM 18 随该套 Mesa 单独加载。[Mesa 发布说明](https://docs.mesa3d.org/relnotes/25.0.7.html) |
 | 触摸 | quo/ithc-linux，固定提交 `6d53c9c21797df5da975bd27db22bd89ee0cead3`。X1 Fold 使用 Wacom 标准 HID，实测采用模块参数 `poll=1`。上游说明列有源文件许可。[ithc 源码](https://github.com/quo/ithc-linux/tree/6d53c9c21797df5da975bd27db22bd89ee0cead3) |
 | 蓝牙 | Cai Yu 的四项 Intel CcP RFC 补丁。由本项目适配 Ubuntu 6.14 的串口回调，并限定测试板型。Intel 蓝牙固件由发行版的 `linux-firmware` 包提供。[原始补丁系列](https://lore.kernel.org/linux-bluetooth/20260925234043.707679-1-caiyu7372@gmail.com/) |
+| 扬声器 | 联想音频包 `n2pa115w.exe` 提供 Intel Lakefield DSP 固件 `10.28.0.5995`，适用原厂条款。AVS 拓扑来自 `linux-firmware` 提交 `3c50ac89a72faf9112d57c46aeb3131ec4482dec`，采用 Apache-2.0。构建脚本按 SHA-256 核对原文件，在本机生成安装包。[联想原厂包](https://download.lenovo.com/pccbbs/mobiles/n2pa115w.exe) · [上游文件与许可记录](https://gitlab.com/kernel-firmware/linux-firmware/-/blob/3c50ac89a72faf9112d57c46aeb3131ec4482dec/WHENCE) |
 | 传感器和电量 | ISH PCI 控制器加入本板的设备匹配及固件握手。EC-Lite 基于 Intel 的 ISHTP 驱动，适配 `INT3538`、ACPI 操作区及电池数据块。电池由内核的 power_supply 接口导出。[Linux power_supply 文档](https://docs.kernel.org/power/power_supply_class.html) |
 | 磁吸半屏 | `x1_fold_dock` 读取联想 `LEN009E` 固件状态。X11 程序在键盘吸合时限制可用区域并遮盖下半屏，拿开时移除限制。联想记录了该机型磁吸键盘时的半屏行为。[联想说明](https://support.lenovo.com/rs/en/solutions/ht511262-resolution-changes-and-only-half-of-the-screen-is-available-when-the-mini-keyboard-is-docked-thinkpad-x1-fold-gen-1) |
 
