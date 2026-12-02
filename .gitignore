@@ -13,5 +13,12 @@
 *.pub
 *.log
 *.nmconnection
+*.mobileconfig
+*.p12
+*.pfx
+ipsec.secrets
+tailscaled.state
+dmidecode.txt
+**/bluetooth/??:??:??:??:??:??/
 authorized_keys
 known_hosts*

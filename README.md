@@ -1,6 +1,6 @@
 # Linux Mint on the ThinkPad X1 Fold Gen 1
 
-首代 ThinkPad X1 Fold 的 Linux Mint 适配记录、驱动补丁和安装脚本。实测机为 **20RK003DCD、Intel Core i5-L16G7、BIOS 1.36**，系统为 **Linux Mint 22.3 Xfce / X11，Ubuntu 内核 6.14.0-37-generic**。第二代 X1 Fold 使用不同硬件。
+首代 ThinkPad X1 Fold 的 Linux Mint 适配记录、驱动补丁和安装脚本。实测机型为 **20RK**，配备 **Intel Core i5-L16G7、BIOS 1.36**，系统为 **Linux Mint 22.3 Xfce / X11，Ubuntu 内核 6.14.0-37-generic**。第二代 X1 Fold 使用不同硬件。
 
 This repository includes the changes used on a first-generation Fold, a source build with local Secure Boot signing, the Xfce rotation and keyboard-dock helpers, and a way to return to the distribution drivers. The GPU patch checks the Lenovo subsystem and the firmware-initialized panel state before taking over the display.
 
