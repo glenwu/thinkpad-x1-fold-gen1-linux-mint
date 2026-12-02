@@ -1,0 +1,18 @@
+[Unit]
+Description=Restore the ThinkPad X1 Fold Intel Bluetooth controller across sleep
+DefaultDependencies=no
+StopWhenUnneeded=yes
+Before=sleep.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+RuntimeDirectory=x1-fold-bluetooth-sleep
+RuntimeDirectoryMode=0700
+TimeoutStartSec=25s
+TimeoutStopSec=75s
+ExecStart=/usr/local/libexec/x1-fold/bluetooth-sleep pre
+ExecStop=/usr/local/libexec/x1-fold/bluetooth-sleep post
+
+[Install]
+WantedBy=sleep.target

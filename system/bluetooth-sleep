@@ -1,0 +1,67 @@
+#!/bin/sh
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH LC_ALL=C
+test "$(cat /sys/class/dmi/id/product_version 2>/dev/null)" = 'ThinkPad X1 Fold Gen 1' || exit 0
+driver=/sys/bus/serial/drivers/hci_uart_intel
+state=/run/x1-fold-bluetooth-sleep/device
+port=
+for candidate in /sys/bus/serial/devices/*; do
+    if [ "$(cat "$candidate/modalias" 2>/dev/null || :)" = 'acpi:INT33E4:' ] &&
+       [ "$(cat "$candidate/firmware_node/path" 2>/dev/null || :)" = '\_SB_.PCI0.UA01.BTH0' ]; then
+        port=$candidate
+        break
+    fi
+done
+test -n "$port" || exit 0
+port_id=${port##*/}
+radio_path() {
+    for radio in /sys/class/bluetooth/hci*; do
+        if [ "$(readlink -f "$radio/device" 2>/dev/null || :)" = "$(readlink -f "$port")" ]; then
+            printf '%s\n' "$radio"
+            return 0
+        fi
+    done
+    return 1
+}
+powered() {
+    busctl --system --timeout=2s get-property org.bluez "/org/bluez/${1##*/}" org.bluez.Adapter1 Powered 2>/dev/null
+}
+case "$1" in
+    pre)
+        test "$(readlink -f "$port/driver" 2>/dev/null || :)" = "$driver" || exit 0
+        radio=$(radio_path) || exit 0
+        test "$(powered "$radio" || :)" = 'b true' || exit 0
+        printf '%s\n' "$port_id" >"$state"
+        printf '%s\n' "$port_id" >"$driver/unbind"
+        echo 'Detached Intel Bluetooth before sleep.'
+        ;;
+    post)
+        test -s "$state" || exit 0
+        test "$(cat "$state")" = "$port_id" || exit 1
+        if [ ! -L "$port/driver" ]; then printf '%s\n' "$port_id" >"$driver/bind"; fi
+        test "$(readlink -f "$port/driver")" = "$driver"
+        unblocked=no
+        attempts=0
+        while [ "$attempts" -lt 40 ]; do
+            attempts=$((attempts+1))
+            if radio=$(radio_path); then
+                for rf in "$radio"/rfkill*; do
+                    test -r "$rf/soft" || continue
+                    if [ "$unblocked" = no ] && [ "$(cat "$rf/soft")" = 1 ] && [ "$(cat "$rf/hard")" = 0 ]; then
+                        rfkill unblock "$(cat "$rf/index")"
+                        unblocked=yes
+                    fi
+                done
+                case "$(powered "$radio" || :)" in
+                    'b true') echo 'Intel Bluetooth ready after wake.'; exit 0 ;;
+                    'b false') busctl --system --timeout=3s set-property org.bluez "/org/bluez/${radio##*/}" org.bluez.Adapter1 Powered b true >/dev/null 2>&1 || : ;;
+                esac
+            fi
+            sleep 1
+        done
+        echo 'Intel Bluetooth failed to become ready after wake.' >&2
+        exit 1
+        ;;
+    *) exit 2 ;;
+esac

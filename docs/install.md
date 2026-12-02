@@ -81,6 +81,6 @@ sudo bash scripts/install.sh build/payload
 
 也可以在安装完成后选择「继续试用」，从 Live 环境进入新系统安装。用 `lsblk -f` 确认新建的 Mint ext4 分区，核对它的 UUID 与目标 `/etc/fstab` 中的根分区一致。挂载目标根分区，将仓库及 payload 放在其中。在独立挂载命名空间向目标提供 `/proc`、`/sys` 和 `/dev`，然后 chroot 到目标，从那里运行同一条命令。此操作只需 Linux 根分区。GRUB 和 EFI 引导由 Mint 安装器完成。
 
-第一次进入 Xfce 后，打开终端运行 `x1-fold-status`。原配键盘新配对时长按带蓝牙标志的 F11，出现 PIN 后在这把键盘上输入数字并按 Enter。
+第一次进入 Xfce 后，打开终端运行 `x1-fold-status`。原配键盘新配对时长按带蓝牙标志的 F11，出现 PIN 后在这把键盘上输入数字并按 Enter。BlueZ 的开机设置、键盘信任和可选的挂起回连服务见[蓝牙键盘指南](bluetooth-keyboard.md)。
 
 如果声音面板只显示“虚拟输出”，先运行 `aplay -l`。已有 `HDAudio Analog` 的机器可以直接启用桌面输出。找不到声卡时，需要另行安装联想的 Lakefield 音频固件。[内置扬声器指南](speakers.md)
