@@ -1,0 +1,293 @@
+--- a/drivers/gpu/drm/i915/display/icl_dsi.c
++++ b/drivers/gpu/drm/i915/display/icl_dsi.c
+@@ -34,6 +34,7 @@
+ #include <drm/drm_print.h>
+ #include <drm/drm_probe_helper.h>
+ 
++#include "intel_lkf_test.h"
+ #include "i915_reg.h"
+ #include "icl_dsi.h"
+ #include "icl_dsi_regs.h"
+@@ -1127,6 +1128,85 @@
+ 	intel_de_write(display, UTIL_PIN_CTL, tmp);
+ }
+ 
++/*
++ * X1 Fold experiment, based on the Lakefield MCD investigation by
++ * Independent-Scientist/lakefield-kernel-fixes. Never use the Samsung timing
++ * constants on this panel. Snapshot this machine's lit GOP state and restore
++ * it after the ICL PHY sequence, whose register layout aliases MCD.
++ * Reject an unrecognised state BEFORE replacing simpledrm. This prototype
++ * deliberately requires a fresh firmware boot; it is not a general driver.
++ */
++static const u32 lkf_mcd_offsets[] = { 0x08, 0x10, 0x14, 0x18, 0x1c, 0x20, 0x24 };
++
++struct lkf_mcd_state {
++	u32 clock;
++	u32 lane[5][7];
++};
++
++/* The devres allocation itself owns all of the saved state. */
++static void lkf_mcd_release(struct device *dev, void *res)
++{
++}
++
++int icl_dsi_lkf_capture(struct intel_display *display)
++{
++	struct lkf_mcd_state *state;
++	int lane, j;
++
++	if (!intel_lkf_x1_test(display))
++		return 0;
++	state = devres_alloc(lkf_mcd_release, sizeof(*state), GFP_KERNEL);
++	if (!state)
++		return -ENOMEM;
++
++	state->clock = intel_de_read(display, _MMIO(0x162030));
++	if (state->clock != 0x0c519300)
++		goto invalid;
++	for (lane = 0; lane < 5; lane++) {
++		u32 *v = state->lane[lane];
++		for (j = 0; j < ARRAY_SIZE(lkf_mcd_offsets); j++)
++			v[j] = intel_de_read(display, _MMIO(0x162280 + lane * 0x200 + lkf_mcd_offsets[j]));
++		/* Compare against the read-only capture from this exact X1 Fold. */
++		if (v[0] != 0 || v[1] != (lane == 0 ? 0x1c0b : 0xc0b) ||
++		    v[2] != 1 || v[3] != (lane == 2 ? 0x0c350808 : 0x0c1a0808) ||
++		    v[4] != (lane == 2 ? 0x0a001a1a : 0x0a00001a) ||
++		    v[5] != 0x017f0001 || v[6] != 0x00030200)
++			goto invalid;
++	}
++	devres_add(display->drm->dev, state);
++	drm_info(display->drm, "LKF X1 test: captured validated firmware D-PHY state\n");
++	return 0;
++invalid:
++	devres_free(state);
++	drm_err(display->drm, "LKF X1 test: unexpected firmware D-PHY; refusing display takeover\n");
++	return -ENODEV;
++}
++
++static void lkf_x1_restore_mcd(struct intel_encoder *encoder)
++{
++	struct intel_display *display = to_intel_display(encoder);
++	struct intel_dsi *dsi = enc_to_intel_dsi(encoder);
++	const struct lkf_mcd_state *state;
++	int lane, j;
++
++	if (!intel_lkf_x1_test(display))
++		return;
++	state = devres_find(display->drm->dev, lkf_mcd_release, NULL, NULL);
++	if (!state)
++		return;
++	/* The captured X1 panel is single-link DSI-A only. */
++	if (dsi->ports != BIT(PORT_A)) {
++		drm_err(display->drm, "LKF X1 test: refusing MCD restore on non-A DSI port\n");
++		return;
++	}
++	intel_de_write(display, _MMIO(0x162030), state->clock);
++	for (lane = 0; lane < 5; lane++)
++		for (j = 0; j < ARRAY_SIZE(lkf_mcd_offsets); j++)
++			intel_de_write(display, _MMIO(0x162280 + lane * 0x200 + lkf_mcd_offsets[j]),
++				       state->lane[lane][j]);
++	intel_de_posting_read(display, _MMIO(0x162030));
++}
++
+ static void
+ gen11_dsi_enable_port_and_phy(struct intel_encoder *encoder,
+ 			      const struct intel_crtc_state *crtc_state)
+@@ -1142,6 +1222,7 @@
+ 
+ 	/* setup D-PHY timings */
+ 	gen11_dsi_setup_dphy_timings(encoder, crtc_state);
++	lkf_x1_restore_mcd(encoder);
+ 
+ 	/* enable DDI buffer */
+ 	gen11_dsi_enable_ddi_buffer(encoder);
+--- a/drivers/gpu/drm/i915/display/icl_dsi.h
++++ b/drivers/gpu/drm/i915/display/icl_dsi.h
+@@ -10,6 +10,8 @@
+ struct intel_crtc_state;
+ struct intel_display;
+ 
++int icl_dsi_lkf_capture(struct intel_display *display);
++
+ void icl_dsi_init(struct intel_display *display,
+ 		  const struct intel_bios_encoder_data *devdata);
+ void icl_dsi_frame_update(struct intel_crtc_state *crtc_state);
+--- a/drivers/gpu/drm/i915/display/intel_backlight.c
++++ b/drivers/gpu/drm/i915/display/intel_backlight.c
+@@ -12,6 +12,7 @@
+ #include <drm/drm_file.h>
+ #include <drm/drm_print.h>
+ 
++#include "intel_lkf_test.h"
+ #include "i915_reg.h"
+ #include "intel_backlight.h"
+ #include "intel_backlight_regs.h"
+@@ -1821,7 +1822,8 @@
+ 	    intel_dsi_dcs_init_backlight_funcs(connector) == 0)
+ 		return;
+ 
+-	if (display->platform.geminilake || display->platform.broxton) {
++	if (display->platform.geminilake || display->platform.broxton ||
++	    (intel_lkf_x1_test(display) && INTEL_PCH_TYPE(display) == PCH_NONE)) {
+ 		panel->backlight.pwm_funcs = &bxt_pwm_funcs;
+ 	} else if (INTEL_PCH_TYPE(display) >= PCH_CNP) {
+ 		panel->backlight.pwm_funcs = &cnp_pwm_funcs;
+--- a/drivers/gpu/drm/i915/display/intel_combo_phy.c
++++ b/drivers/gpu/drm/i915/display/intel_combo_phy.c
+@@ -5,6 +5,7 @@
+ 
+ #include <drm/drm_print.h>
+ 
++#include "intel_lkf_test.h"
+ #include "intel_combo_phy.h"
+ #include "intel_combo_phy_regs.h"
+ #include "intel_de.h"
+@@ -62,6 +63,8 @@
+ 	val = intel_de_read(display, ICL_PORT_COMP_DW3(phy));
+ 	switch (val & (PROCESS_INFO_MASK | VOLTAGE_INFO_MASK)) {
+ 	default:
++		if (intel_lkf_x1_test(display))
++			return &icl_procmon_values[PROCMON_0_85V_DOT_0];
+ 		MISSING_CASE(val);
+ 		fallthrough;
+ 	case VOLTAGE_INFO_0_85V | PROCESS_INFO_DOT_0:
+--- a/drivers/gpu/drm/i915/display/intel_ddi.c
++++ b/drivers/gpu/drm/i915/display/intel_ddi.c
+@@ -4890,7 +4890,12 @@
+ static bool lpt_digital_port_connected(struct intel_encoder *encoder)
+ {
+ 	struct intel_display *display = to_intel_display(encoder);
+-	u32 bit = display->hotplug.pch_hpd[encoder->hpd_pin];
++	u32 bit;
++
++	/* Lakefield has no south hotplug block. */
++	if (!display->hotplug.pch_hpd)
++		return false;
++	bit = display->hotplug.pch_hpd[encoder->hpd_pin];
+ 
+ 	return intel_de_read(display, SDEISR) & bit;
+ }
+--- a/drivers/gpu/drm/i915/display/intel_display_device.c
++++ b/drivers/gpu/drm/i915/display/intel_display_device.c
+@@ -1481,6 +1481,7 @@
+ 	INTEL_WHL_IDS(INTEL_DISPLAY_DEVICE, &cfl_desc),
+ 	INTEL_CML_IDS(INTEL_DISPLAY_DEVICE, &cml_desc),
+ 	INTEL_ICL_IDS(INTEL_DISPLAY_DEVICE, &icl_desc),
++	INTEL_DISPLAY_DEVICE(0x9840, &ehl_desc),
+ 	INTEL_EHL_IDS(INTEL_DISPLAY_DEVICE, &ehl_desc),
+ 	INTEL_JSL_IDS(INTEL_DISPLAY_DEVICE, &jsl_desc),
+ 	INTEL_TGL_IDS(INTEL_DISPLAY_DEVICE, &tgl_desc),
+--- a/drivers/gpu/drm/i915/display/intel_display_power_well.c
++++ b/drivers/gpu/drm/i915/display/intel_display_power_well.c
+@@ -7,6 +7,7 @@
+ 
+ #include <drm/drm_print.h>
+ 
++#include "intel_lkf_test.h"
+ #include "i915_reg.h"
+ #include "intel_backlight_regs.h"
+ #include "intel_combo_phy.h"
+@@ -311,6 +312,10 @@
+ 	/* Timeout for PW1:10 us, AUX:not specified, other PWs:20 us. */
+ 	if (intel_de_wait_for_set_ms(display, regs->driver,
+ 				     HSW_PWR_WELL_CTL_STATE(pw_idx), timeout)) {
++		if (intel_lkf_x1_test(display) &&
++		    !(intel_de_read(display, regs->driver) & HSW_PWR_WELL_CTL_REQ(pw_idx)))
++			return;
++
+ 		drm_dbg_kms(display->drm, "%s power well enable timeout\n",
+ 			    intel_power_well_name(power_well));
+ 
+--- a/drivers/gpu/drm/i915/display/intel_display_trace.h
++++ b/drivers/gpu/drm/i915/display/intel_display_trace.h
+@@ -857,6 +857,6 @@
+ /* This part must be outside protection */
+ #undef TRACE_INCLUDE_PATH
+ #undef TRACE_INCLUDE_FILE
+-#define TRACE_INCLUDE_PATH ../../drivers/gpu/drm/i915/display
++#define TRACE_INCLUDE_PATH ./display
+ #define TRACE_INCLUDE_FILE intel_display_trace
+ #include <trace/define_trace.h>
+--- /dev/null
++++ b/drivers/gpu/drm/i915/display/intel_lkf_test.h
+@@ -0,0 +1,15 @@
++/* SPDX-License-Identifier: MIT */
++/* Experimental support restricted to the tested Lenovo X1 Fold GPU. */
++#ifndef __INTEL_LKF_TEST_H__
++#define __INTEL_LKF_TEST_H__
++#include <linux/pci.h>
++#include <drm/drm_device.h>
++#include "intel_display_core.h"
++
++static inline bool intel_lkf_x1_test(struct intel_display *display)
++{
++	struct pci_dev *pdev = to_pci_dev(display->drm->dev);
++	return pdev->vendor == 0x8086 && pdev->device == 0x9840 &&
++	       pdev->subsystem_vendor == 0x17aa && pdev->subsystem_device == 0x22c6;
++}
++#endif
+--- a/drivers/gpu/drm/i915/gvt/trace.h
++++ b/drivers/gpu/drm/i915/gvt/trace.h
+@@ -378,6 +378,6 @@
+ /* This part must be out of protection */
+ #undef TRACE_INCLUDE_PATH
+ #undef TRACE_INCLUDE_FILE
+-#define TRACE_INCLUDE_PATH ../../drivers/gpu/drm/i915/gvt
++#define TRACE_INCLUDE_PATH ./gvt
+ #define TRACE_INCLUDE_FILE trace
+ #include <trace/define_trace.h>
+--- a/drivers/gpu/drm/i915/i915_driver.c
++++ b/drivers/gpu/drm/i915/i915_driver.c
+@@ -51,6 +51,7 @@
+ 
+ #include "display/i9xx_display_sr.h"
+ #include "display/intel_bw.h"
++#include "display/icl_dsi.h"
+ #include "display/intel_cdclk.h"
+ #include "display/intel_crtc.h"
+ #include "display/intel_display_device.h"
+@@ -863,6 +864,11 @@
+ 	ret = i915_driver_mmio_probe(i915);
+ 	if (ret < 0)
+ 		goto out_runtime_pm_put;
++
++	/* Capture firmware D-PHY before aperture removal or display setup. */
++	ret = icl_dsi_lkf_capture(display);
++	if (ret < 0)
++		goto out_cleanup_mmio;
+ 
+ 	ret = i915_driver_hw_probe(i915);
+ 	if (ret < 0)
+--- a/drivers/gpu/drm/i915/i915_pci.c
++++ b/drivers/gpu/drm/i915/i915_pci.c
+@@ -853,6 +853,9 @@
+ 	INTEL_CML_U_GT1_IDS(INTEL_VGA_DEVICE, &cml_gt1_info),
+ 	INTEL_CML_U_GT2_IDS(INTEL_VGA_DEVICE, &cml_gt2_info),
+ 	INTEL_ICL_IDS(INTEL_VGA_DEVICE, &icl_info),
++	/* X1 Fold only; no claim of support for other Lakefield systems. */
++	{ PCI_DEVICE_SUB(0x8086, 0x9840, 0x17aa, 0x22c6),
++	  .driver_data = (kernel_ulong_t)&ehl_info },
+ 	INTEL_EHL_IDS(INTEL_VGA_DEVICE, &ehl_info),
+ 	INTEL_JSL_IDS(INTEL_VGA_DEVICE, &jsl_info),
+ 	INTEL_TGL_IDS(INTEL_VGA_DEVICE, &tgl_info),
+--- a/drivers/gpu/drm/i915/i915_trace.h
++++ b/drivers/gpu/drm/i915/i915_trace.h
+@@ -725,6 +725,6 @@
+ /* This part must be outside protection */
+ #undef TRACE_INCLUDE_PATH
+ #undef TRACE_INCLUDE_FILE
+-#define TRACE_INCLUDE_PATH ../../drivers/gpu/drm/i915
++#define TRACE_INCLUDE_PATH .
+ #define TRACE_INCLUDE_FILE i915_trace
+ #include <trace/define_trace.h>
+--- a/drivers/gpu/drm/i915/intel_uncore_trace.h
++++ b/drivers/gpu/drm/i915/intel_uncore_trace.h
+@@ -48,6 +48,6 @@
+ /* This part must be outside protection */
+ #undef TRACE_INCLUDE_PATH
+ #undef TRACE_INCLUDE_FILE
+-#define TRACE_INCLUDE_PATH ../../drivers/gpu/drm/i915
++#define TRACE_INCLUDE_PATH .
+ #define TRACE_INCLUDE_FILE intel_uncore_trace
+ #include <trace/define_trace.h>

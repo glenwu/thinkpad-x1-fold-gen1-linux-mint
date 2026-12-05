@@ -1,10 +1,14 @@
 # Linux Mint on the ThinkPad X1 Fold Gen 1
 
-首代 ThinkPad X1 Fold 的 Linux Mint 适配记录、驱动补丁和安装脚本。实测机型为 **20RK**，配备 **Intel Core i5-L16G7、BIOS 1.36**，系统为 **Linux Mint 22.3 Xfce / X11，Ubuntu 内核 6.14.0-37-generic**。第二代 X1 Fold 使用不同硬件。
+首代 ThinkPad X1 Fold 的 Linux Mint 适配记录、驱动补丁和安装脚本。实测机型为 **20RK**，配备 **Intel Core i5-L16G7、BIOS 1.36**，系统为 **Linux Mint 22.3 Xfce / X11，Ubuntu 内核 6.14.0-37-generic 和 7.0.0-44-generic**。第二代 X1 Fold 使用不同硬件。
 
 This repository includes the changes used on a first-generation Fold, a source build with local Secure Boot signing, the Xfce rotation and keyboard-dock helpers, and a way to return to the distribution drivers. The GPU patch checks the Lenovo subsystem and the firmware-initialized panel state before taking over the display.
 
-## 实机结果
+## 7.0.0-44 升级适配
+
+7.0 已在这台 20RK 上作为默认内核启动。内屏达到 1536×2048，X11 硬件绘图通过，蓝牙鼠标已连接，重启后内置扬声器可以播放桌面音频。驱动补丁、本机签名、AVS 启动修复、回退和下次升级的移植步骤见 [7.0.0-44 适配指南](docs/kernel-7.0.0-44.md)。
+
+## 6.14.0-37 实机结果
 
 | 项目 | 验证方法和结果 |
 | --- | --- |
@@ -19,7 +23,7 @@ This repository includes the changes used on a first-generation Fold, a source b
 
 以上触摸落点、键盘手势和姿势变化均在实机 Live 会话中测试。目标 SSD 上的安装及首次开机单独记录在[验证记录](docs/verification.md)。
 
-## 开始使用
+## 6.14.0-37 基础安装
 
 1. 从 Mint U 盘启动，确认机型和显卡标识。第一代实测板为 Intel `8086:9840`、Lenovo 子系统 `17aa:22c6`。保留这只 U 盘作为恢复介质。
 2. 准备保留 Windows 时，先保存 BitLocker 恢复密钥，在 Windows 磁盘管理中压缩 C 盘。安装 Mint 时在预留的空闲空间创建 ext4 根分区，复用原 EFI 系统分区，保留其文件。指南里没有固定的磁盘设备名。各机磁盘枚举可能不同。[Mint 安装指南](https://linuxmint-installation-guide.readthedocs.io/en/latest/install.html)

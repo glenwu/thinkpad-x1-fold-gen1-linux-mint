@@ -1,0 +1,9 @@
+#!/bin/sh
+set -e
+case "${1:-}" in prereqs) exit 0;; esac
+[ "$version" = 7.0.0-44-generic ] || exit 0
+[ "$(cat /sys/class/dmi/id/product_family)" = 'ThinkPad X1 Fold Gen 1' ] || exit 0
+. /usr/share/initramfs-tools/hook-functions
+mkdir -p "$DESTDIR/etc/modprobe.d"
+echo 'options snd_intel_dspcfg dsp_driver=4' > "$DESTDIR/etc/modprobe.d/x1-fold-avs.conf"
+force_load snd_intel_dspcfg dsp_driver=4

@@ -1,8 +1,11 @@
 #!/bin/bash
 set -u
-printf 'Kernel %s\n' "$(uname -r)"
+kernel=$(uname -r)
+printf 'Kernel %s\n' "$kernel"
+prefix=x1-fold
+if [[ $kernel == 7.0.0-44-generic ]]; then prefix=x1-fold-7; fi
 cat /sys/class/dmi/id/product_family
-for unit in x1-fold-graphics x1-fold-board; do
+for unit in "$prefix-graphics" "$prefix-board"; do
     printf '%s ' "$unit"
     systemctl is-active "$unit"
 done

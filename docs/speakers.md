@@ -1,5 +1,7 @@
 # 恢复内置扬声器
 
+本页记录 6.14 的固件和声卡配置。7.0.0-44 还需要在启动镜像中选择 Intel AVS，见 [7.0 音频与启动验证](kernel-7.0.0-44.md#内置扬声器)。
+
 首代 ThinkPad X1 Fold（20RK）在 Linux Mint 22.3 Xfce、`6.14.0-37-generic` 下已从内置扬声器正常播放声音。实测机的音频控制器为 Intel Lakefield `8086:98c8`，Lenovo 子系统为 `17aa:22c6`。驱动 `snd_soc_avs` 载入联想固件后，还需要在桌面启用 Realtek ALC287 的模拟输出。**如果 `aplay -l` 已列出 `HDAudio Analog`，可以直接做第 3 步。**
 
 ## 1. 找到声音停在哪一层

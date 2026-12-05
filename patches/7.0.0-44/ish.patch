@@ -1,0 +1,43 @@
+--- a/drivers/hid/intel-ish-hid/Makefile
++++ b/drivers/hid/intel-ish-hid/Makefile
+@@ -1,27 +1,3 @@
+-# SPDX-License-Identifier: GPL-2.0
+-#
+-# Makefile - Intel ISH HID drivers
+-# Copyright (c) 2014-2016, Intel Corporation.
+-#
+-#
+-obj-$(CONFIG_INTEL_ISH_HID) += intel-ishtp.o
+-intel-ishtp-objs := ishtp/init.o
+-intel-ishtp-objs += ishtp/hbm.o
+-intel-ishtp-objs += ishtp/client.o
+-intel-ishtp-objs += ishtp/bus.o
+-intel-ishtp-objs += ishtp/dma-if.o
+-intel-ishtp-objs += ishtp/client-buffers.o
+-intel-ishtp-objs += ishtp/loader.o
+-
+-obj-$(CONFIG_INTEL_ISH_HID) += intel-ish-ipc.o
+-intel-ish-ipc-objs := ipc/ipc.o
+-intel-ish-ipc-objs += ipc/pci-ish.o
+-
+-obj-$(CONFIG_INTEL_ISH_HID) += intel-ishtp-hid.o
+-intel-ishtp-hid-objs := ishtp-hid.o
+-intel-ishtp-hid-objs += ishtp-hid-client.o
+-
+-obj-$(CONFIG_INTEL_ISH_FIRMWARE_DOWNLOADER) += intel-ishtp-loader.o
+-intel-ishtp-loader-objs += ishtp-fw-loader.o
+-
+-ccflags-y += -I $(src)/ishtp
++obj-m := intel-ish-ipc.o
++intel-ish-ipc-y := ipc/ipc.o ipc/pci-ish.o
++ccflags-y += -I$(src)/ishtp
+--- a/drivers/hid/intel-ish-hid/ipc/pci-ish.c
++++ b/drivers/hid/intel-ish-hid/ipc/pci-ish.c
+@@ -60,6 +60,7 @@
+ };
+ 
+ static const struct pci_device_id ish_pci_tbl[] = {
++	{ PCI_DEVICE_SUB(PCI_VENDOR_ID_INTEL, 0x98fc, 0x17aa, 0x22c6) },
+ 	{PCI_VDEVICE(INTEL, PCI_DEVICE_ID_INTEL_ISH_CHV)},
+ 	{PCI_VDEVICE(INTEL, PCI_DEVICE_ID_INTEL_ISH_BXT_Ax)},
+ 	{PCI_VDEVICE(INTEL, PCI_DEVICE_ID_INTEL_ISH_BXT_Bx)},
