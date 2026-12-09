@@ -48,6 +48,32 @@ info <键盘地址>
 
 在实测机上能看到 `Paired: yes`、`Bonded: yes`、`Trusted: yes` 和型号标识 `bluetooth:v17EFp60EDd0001`。键盘唤醒并连上后还会显示 `Connected: yes`。已配对的键盘可用 `devices Paired` 找回地址，轻按 **Shift** 唤醒它。若仍显示 `Connected: no`，输入 `connect <键盘地址>`。完成后输入 `scan off` 和 `quit`。在自己的系统上完成配对后，BlueZ 会在本机保存绑定信息。
 
+## 触控板轻点
+
+在 `7.0.0-44-generic` 上，X11 把原配键盘的触控板识别为 `Lenovo Fold Mini Keyboard`。此前 Xfce 只为旧名称 `bluez-hog-device` 保存了轻点设置，导致指针能移动，单指轻点却没有左键点击。新版登录脚本为新名称补上缺失的偏好，并保留用户手动设定的值。Xorg 在蓝牙重连时也会为该型号的 libinput 触控板启用轻点。[登录脚本](../desktop/start-session) · [Xorg 输入规则](../system/91-x1-fold-touchpad.conf)
+
+已有安装可以从仓库根目录单独安装输入规则。下次启动 Xorg 后生效，也适用于使用自定义旋转登录脚本的安装。
+
+```sh
+sudo install -Dm644 system/91-x1-fold-touchpad.conf /etc/X11/xorg.conf.d/91-x1-fold-touchpad.conf
+```
+
+要在当前 Xfce 会话中立即启用轻点，先保存当前用户的偏好，再查看设备列表。
+
+```sh
+xfconf-query -c pointers -p /Lenovo_Fold_Mini_Keyboard/Properties/libinput_Tapping_Enabled -n -t int -s 1
+xinput list --short
+```
+
+同名设备可能有多个。用 `xinput list-props ID` 逐个查看，将下方的 `ID` 替换为带有 `libinput Tapping Enabled` 属性的触控板编号。蓝牙重连后编号可能变化。
+
+```sh
+xinput set-prop ID 'libinput Tapping Enabled' 1
+xinput list-props ID | grep 'libinput Tapping Enabled ('
+```
+
+最后一行应显示 `1`。在桌面上用单指轻点测试左键，用双指同时轻点测试右键。
+
 ## 挂起后恢复蓝牙
 
 实测机在一次约五个半小时的 `s2idle` 唤醒后出现 `command 0xfc05 tx timeout`，切换桌面蓝牙开关也没能恢复控制器。下面的可选服务通过 `INT33E4` 和 ACPI 路径 `\_SB_.PCI0.UA01.BTH0` 找到内置蓝牙串口。挂起前它会释放已上电的控制器，唤醒后重新绑定同一串口，等待固件和 BlueZ 就绪。如果挂起前已经手动关闭蓝牙，服务会跳过这次操作。[实测脚本](../system/bluetooth-sleep) · [systemd 服务配置](../system/x1-fold-bluetooth-sleep.service)

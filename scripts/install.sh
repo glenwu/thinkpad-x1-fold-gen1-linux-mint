@@ -69,6 +69,7 @@ install -m644 "$repo"/desktop/{auto-rotate.py,fold_layout.py,rotate-screen.py,or
 install -m755 "$repo/desktop/start-session" "$payload/lower-cover" "$share/desktop/"
 install -Dm644 "$repo/desktop/x1-fold-session.desktop" /etc/xdg/autostart/x1-fold-session.desktop
 install -Dm644 "$repo/desktop/x1-fold-rotate.desktop" /usr/local/share/applications/x1-fold-rotate.desktop
+install -Dm644 "$repo/system/91-x1-fold-touchpad.conf" /etc/X11/xorg.conf.d/91-x1-fold-touchpad.conf
 install -Dm755 "$repo/scripts/status" /usr/local/bin/x1-fold-status
 for unit in x1-fold-{board,graphics,i915-load}.service; do install -Dm644 "$repo/system/$unit" "/etc/systemd/system/$unit"; done
 install -Dm644 "$repo/system/lightdm.conf" /etc/systemd/system/lightdm.service.d/70-x1-fold.conf

@@ -16,5 +16,12 @@ if [ ! -f "$config/desktop-configured" ]; then
         touch "$config/desktop-configured"
     fi
 fi
+# BlueZ can expose the touchpad under its product name after a reconnect.
+# Existing installations already have desktop-configured. Keep explicit user choices.
+tap=/Lenovo_Fold_Mini_Keyboard/Properties/libinput_Tapping_Enabled
+if ! xfconf-query -c pointers -p "$tap" >/dev/null 2>&1; then
+    xfconf-query -c pointers -p "$tap" -n -t int -s 1 ||
+        echo "Could not save the Fold Mini Keyboard tapping preference." >&2
+fi
 [ -r /run/x1-fold-graphics/mesa.env ] || exit 0
 exec /usr/bin/python3 /usr/local/share/x1-fold/desktop/auto-rotate.py
