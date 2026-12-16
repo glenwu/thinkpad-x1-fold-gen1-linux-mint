@@ -48,6 +48,21 @@ info <键盘地址>
 
 在实测机上能看到 `Paired: yes`、`Bonded: yes`、`Trusted: yes` 和型号标识 `bluetooth:v17EFp60EDd0001`。键盘唤醒并连上后还会显示 `Connected: yes`。已配对的键盘可用 `devices Paired` 找回地址，轻按 **Shift** 唤醒它。若仍显示 `Connected: no`，输入 `connect <键盘地址>`。完成后输入 `scan off` 和 `quit`。在自己的系统上完成配对后，BlueZ 会在本机保存绑定信息。
 
+## 用触屏重连键盘
+
+键盘完成首次配对后，可以在 Xfce 桌面双击 **连接联想蓝牙键盘**。键盘待机时先轻按一下 **Shift**。快捷方式会在内置 Intel 蓝牙控制器的配对记录中查找 Lenovo Fold Mini Keyboard；若配对过多把同款键盘，会列出地址供选择。已连接时会直接显示通知。
+
+6.14 的基础安装脚本和 7.0.0-44 的安装脚本都会安装应用菜单入口及恢复程序。已有适配的机器可以从仓库根目录单独安装。第一条命令安装系统文件，第二条在已登录的 Xfce 会话中以普通用户身份运行，将图标放入当前用户的桌面。已有同名桌面图标时，第二条会将它更新为仓库版本。
+
+```sh
+sudo scripts/install-keyboard-shortcut.sh --system
+scripts/install-keyboard-shortcut.sh --desktop
+```
+
+在 7.0.0-44 的两次失败启动中，内核记录了 `Failed to send firmware data (-110)`。遇到内置控制器未就绪时，快捷方式会显示 **恢复蓝牙**。点击并通过系统认证后，恢复程序会按机型、ACPI 标识和固件路径找到内置 Intel 蓝牙串口，重新绑定驱动，再尝试连接键盘。使用该控制器的鼠标等设备会短暂断开。如果仅是键盘没有响应，界面会提示唤醒键盘。首次配对仍在蓝牙管理器中完成。
+
+桌面端依赖 Mint 的 Python 3、PyGObject/Gio、BlueZ、Zenity、notify-send 和 rfkill。恢复时使用 pkexec，安装桌面图标时使用 xdg-user-dir 和 gio。[连接程序](../desktop/connect-fold-keyboard) · [恢复程序](../system/recover-bluetooth)
+
 ## 触控板轻点
 
 在 `7.0.0-44-generic` 上，X11 把原配键盘的触控板识别为 `Lenovo Fold Mini Keyboard`。此前 Xfce 只为旧名称 `bluez-hog-device` 保存了轻点设置，导致指针能移动，单指轻点却没有左键点击。新版登录脚本为新名称补上缺失的偏好，并保留用户手动设定的值。Xorg 在蓝牙重连时也会为该型号的 libinput 触控板启用轻点。[登录脚本](../desktop/start-session) · [Xorg 输入规则](../system/91-x1-fold-touchpad.conf)

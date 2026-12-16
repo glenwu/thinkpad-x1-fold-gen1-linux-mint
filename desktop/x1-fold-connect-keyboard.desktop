@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Connect Lenovo Fold Mini Keyboard
+Name[zh_CN]=连接联想蓝牙键盘
+Comment=Reconnect the paired Fold keyboard
+Comment[zh_CN]=连接已配对的原配键盘
+Icon=input-keyboard
+Exec=/usr/local/libexec/x1-fold/connect-fold-keyboard
+Categories=Utility;
+Terminal=false
+StartupNotify=false

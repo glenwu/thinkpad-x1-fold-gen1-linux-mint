@@ -1,0 +1,189 @@
+#!/usr/bin/python3
+import fcntl
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+from gi.repository import Gio, GLib
+
+TITLE = "连接联想蓝牙键盘"
+MODEL = "Lenovo Fold Mini Keyboard"
+MODALIAS = "bluetooth:v17efp60edd0001"
+DRIVER = Path("/sys/bus/serial/drivers/hci_uart_intel")
+ADAPTER = "org.bluez.Adapter1"
+DEVICE = "org.bluez.Device1"
+PROPS = "org.freedesktop.DBus.Properties"
+
+
+def notify(message):
+    subprocess.run(["notify-send", "-i", "input-keyboard", "-t", "4500", TITLE, message])
+
+
+def dialog(kind, message, *options):
+    return subprocess.run(["zenity", kind, "--title", TITLE, "--text", message,
+                           "--width=390", *options]).returncode == 0
+
+
+def call(path, interface, method, args=None, timeout=4000):
+    return bus.call_sync("org.bluez", path, interface, method, args, None,
+                         Gio.DBusCallFlags.NONE, timeout, None).unpack()
+
+
+def objects():
+    return call("/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects")[0]
+
+
+def radios():
+    return DRIVER.glob("serial*/bluetooth/hci*")
+
+
+def find_adapter():
+    managed = objects()
+    for radio in radios():
+        path = "/org/bluez/" + radio.name
+        if ADAPTER in managed.get(path, {}):
+            return path
+    return None
+
+
+def paired_keyboards(adapter):
+    matches = {}
+    for path, interfaces in objects().items():
+        props = interfaces.get(DEVICE, {})
+        if props.get("Adapter") != adapter or not props.get("Paired"):
+            continue
+        if props.get("Modalias", "").lower() == MODALIAS or props.get("Name") == MODEL:
+            matches[path] = props
+    return matches
+
+
+def choose_keyboard(matches):
+    if len(matches) == 1:
+        return next(iter(matches))
+    rows = []
+    for path, props in sorted(matches.items()):
+        rows.extend([path, props["Address"]])
+    choice = subprocess.run(["zenity", "--list", "--title", TITLE,
+                             "--text", "请选择要连接的原配键盘。", "--column", "路径",
+                             "--column", "蓝牙地址", "--hide-column=1", "--print-column=1",
+                             *rows], capture_output=True, text=True)
+    path = choice.stdout.strip()
+    return path if choice.returncode == 0 and path in matches else None
+
+
+def wait_ready(seconds):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        try:
+            path = find_adapter()
+            if path:
+                if not call(path, PROPS, "Get", GLib.Variant("(ss)", (ADAPTER, "Powered")))[0]:
+                    call(path, PROPS, "Set", GLib.Variant("(ssv)", (
+                        ADAPTER, "Powered", GLib.Variant("b", True))), 12000)
+                return path
+        except GLib.Error:
+            pass
+        time.sleep(1)
+    return None
+
+
+def recover_controller():
+    if not dialog("--question", "内置蓝牙尚未就绪。要重新加载它的固件吗？其他蓝牙设备会短暂断开，系统可能要求输入本机密码。",
+                  "--ok-label=恢复蓝牙", "--cancel-label=取消"):
+        return False
+    notify("正在恢复内置蓝牙，请稍候。")
+    result = subprocess.run(["pkexec", "/usr/local/libexec/x1-fold/recover-bluetooth"])
+    if result.returncode and result.returncode != 126:
+        dialog("--warning", "蓝牙控制器恢复未完成。请检查是否已通过系统认证，再点图标重试。")
+    return result.returncode == 0
+
+
+def properties(device):
+    try:
+        return call(device, PROPS, "GetAll", GLib.Variant("(s)", (DEVICE,)))[0]
+    except GLib.Error:
+        return {}
+
+
+def connect_keyboard(adapter):
+    matches = paired_keyboards(adapter)
+    path = choose_keyboard(matches) if matches else None
+    if matches and not path:
+        return False
+    if path and matches[path].get("Connected"):
+        notify("Lenovo Fold Mini Keyboard 已连接。")
+        return True
+    notify("正在寻找键盘。若键盘待机，请轻按一下 Shift 唤醒。")
+    scanning = False
+    try:
+        try:
+            call(adapter, ADAPTER, "StartDiscovery")
+            scanning = True
+        except GLib.Error:
+            pass
+        for _ in range(4):
+            if not path:
+                matches = paired_keyboards(adapter)
+                if not matches:
+                    time.sleep(2)
+                    continue
+                path = choose_keyboard(matches)
+                if not path:
+                    return False
+            props = properties(path)
+            if props.get("Paired"):
+                if not props.get("Connected"):
+                    try:
+                        call(path, DEVICE, "Connect", timeout=10000)
+                    except GLib.Error:
+                        pass
+                if properties(path).get("Connected"):
+                    notify("Lenovo Fold Mini Keyboard 已连接。")
+                    return True
+            time.sleep(2)
+    finally:
+        if scanning:
+            try:
+                call(adapter, ADAPTER, "StopDiscovery")
+            except GLib.Error:
+                pass
+    if not path or not properties(path).get("Paired"):
+        dialog("--warning", "未读到这把键盘的配对记录。请在蓝牙管理器中确认 Lenovo Fold Mini Keyboard 是否已配对。")
+    else:
+        dialog("--warning", "键盘暂未响应。请确认键盘电源已打开，轻按一下 Shift，再点桌面的连接图标。")
+    return False
+
+
+def main():
+    with (Path(os.environ["XDG_RUNTIME_DIR"]) / "connect-fold-keyboard.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            notify("正在连接，请稍候。")
+            return
+        for switch in DRIVER.glob("serial*/bluetooth/hci*/rfkill*"):
+            if (switch / "hard").read_text().strip() == "1":
+                dialog("--warning", "蓝牙被硬件开关禁用，请先关闭飞行模式再试。")
+                return
+            if (switch / "soft").read_text().strip() == "1":
+                subprocess.run(["/usr/sbin/rfkill", "unblock", switch.name.removeprefix("rfkill")])
+        adapter = wait_ready(18)
+        if not adapter:
+            if not recover_controller():
+                return
+            adapter = wait_ready(28)
+        if adapter:
+            connect_keyboard(adapter)
+        else:
+            dialog("--warning", "内置蓝牙仍未就绪。请检查飞行模式或蓝牙开关，再试一次。")
+
+
+if __name__ == "__main__":
+    try:
+        bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+        main()
+    except (GLib.Error, OSError) as exc:
+        print(exc, file=sys.stderr)
+        dialog("--error", "无法访问系统蓝牙服务，请稍后再试。")

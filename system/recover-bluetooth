@@ -1,0 +1,21 @@
+#!/bin/sh
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+[ "$(cat /sys/class/dmi/id/product_family)" = 'ThinkPad X1 Fold Gen 1' ]
+driver=/sys/bus/serial/drivers/hci_uart_intel
+for port in /sys/bus/serial/devices/*; do
+    [ "$(cat "$port/modalias" 2>/dev/null)" = 'acpi:INT33E4:' ] || continue
+    [ "$(cat "$port/firmware_node/path" 2>/dev/null)" = '\_SB_.PCI0.UA01.BTH0' ] || continue
+    if [ ! -d "$driver" ]; then
+        modprobe hci_uart
+    elif [ -L "$port/driver" ]; then
+        [ "$(readlink -f "$port/driver")" = "$driver" ]
+        printf '%s\n' "${port##*/}" > "$driver/unbind"
+    fi
+    if [ ! -L "$port/driver" ]; then
+        printf '%s\n' "${port##*/}" > "$driver/bind"
+    fi
+    [ "$(readlink -f "$port/driver")" = "$driver" ]
+    exit 0
+done
+exit 1

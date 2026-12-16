@@ -83,6 +83,7 @@ printf '[Unit]\nWants=x1-fold-7-graphics.service\nAfter=x1-fold-7-graphics.servi
 install -Dm644 "$stage/lightdm.conf" "$units/lightdm.service.d/71-x1-fold-7.conf"
 systemd-analyze verify "$units"/x1-fold-7-{board,i915-load,graphics}.service
 install -Dm644 "$repo/system/91-x1-fold-touchpad.conf" /etc/X11/xorg.conf.d/91-x1-fold-touchpad.conf
+"$repo/scripts/install-keyboard-shortcut.sh" --system
 install -Dm755 "$repo/scripts/status" /usr/local/bin/x1-fold-status
 systemctl daemon-reload
 systemctl enable x1-fold-7-board.service
